@@ -341,6 +341,61 @@ class TestCandidateDrive(unittest.TestCase):
 
 
 # ---------------------------------------------------------------------------
+# Eject — found by testing against a real Kobo
+# ---------------------------------------------------------------------------
+
+class TestEject(unittest.TestCase):
+
+    def setUp(self):
+        import device
+        from models import Device
+        self.tmp = tempfile.TemporaryDirectory(ignore_cleanup_errors=True)
+        self.mount = Path(self.tmp.name) / "drive"
+        self.mount.mkdir()
+        self.device = Device("KOBOeReader", str(self.mount), free_space=1,
+                             total_space=2, device_type="kobo")
+        self._orig_timeout = device.EJECT_TIMEOUT_S
+        device.EJECT_TIMEOUT_S = 0.3
+
+    def tearDown(self):
+        import device
+        device.EJECT_TIMEOUT_S = self._orig_timeout
+        self.tmp.cleanup()
+
+    def _eject(self, run_side_effect=None):
+        """Run eject_device() as if on Windows, with the shell call mocked."""
+        import device
+        ok = MagicMock(returncode=0, stderr="")
+        with patch("device.find_device", return_value=self.device), \
+             patch.object(device.sys, "platform", "win32"), \
+             patch("device.subprocess.run", return_value=ok, side_effect=run_side_effect) as run:
+            device.eject_device()
+        return run
+
+    def test_raises_when_drive_is_still_mounted(self):
+        """The shell verb 'succeeds' but the drive stays: that is a failed eject."""
+        with self.assertRaises(OSError):
+            self._eject()
+        self.assertTrue(self.mount.exists())
+
+    def test_succeeds_once_drive_disappears(self):
+        def _unmount(*args, **kwargs):
+            self.mount.rmdir()
+            return MagicMock(returncode=0, stderr="")
+        self._eject(run_side_effect=_unmount)
+
+    def test_find_device_survives_drive_vanishing_mid_check(self):
+        """Regression: WinError 433 during an eject crashed find_device()."""
+        from device import find_device
+        (self.mount / ".kobo").mkdir()
+        part = _fake_partition(str(self.mount))
+        gone = OSError(433, "A device which does not exist was specified")
+        with patch("device.psutil.disk_partitions", return_value=[part]), \
+             patch("pathlib.Path.exists", side_effect=gone):
+            self.assertIsNone(find_device())
+
+
+# ---------------------------------------------------------------------------
 # delete_device_book — literal filename matching only
 # ---------------------------------------------------------------------------
 

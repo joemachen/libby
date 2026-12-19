@@ -18,7 +18,9 @@ Explicitly excluded (no native EPUB / non-mass-storage):
 """
 
 import shutil
+import subprocess
 import sys
+import time
 from pathlib import Path
 
 import psutil
@@ -61,6 +63,10 @@ DEVICE_PROFILES: dict[str, dict] = {
 }
 
 
+# How long to wait for the drive to disappear after asking Windows to eject it.
+EJECT_TIMEOUT_S = 6.0
+
+
 # ---------------------------------------------------------------------------
 # Public API
 # ---------------------------------------------------------------------------
@@ -79,12 +85,16 @@ def find_device() -> Device | None:
         if not _is_candidate_drive(part.opts or ""):
             continue
         mount = Path(part.mountpoint)
-        if not mount.exists():
+        try:
+            if not mount.exists():
+                continue
+            for device_type, profile in DEVICE_PROFILES.items():
+                if any((mount / m).exists() for m in profile["markers"]):
+                    return _build_device(mount, part, device_type, profile)
+        except OSError:
+            # The drive vanished mid-check (Windows raises "device does not
+            # exist" while an eject is in progress) — treat it as not there.
             continue
-
-        for device_type, profile in DEVICE_PROFILES.items():
-            if any((mount / m).exists() for m in profile["markers"]):
-                return _build_device(mount, part, device_type, profile)
 
     return None
 
@@ -105,9 +115,14 @@ def eject_device() -> None:
     On Windows uses the Shell COM 'Eject' verb — equivalent to right-click
     → Eject in File Explorer. Works for any USB device, not just Kobo.
 
+    The verb reports success even when Windows refuses (e.g. a file on the
+    device is open), so afterwards this waits for the drive to actually
+    disappear and raises if it is still mounted.
+
     Raises:
       RuntimeError – no device connected
-      OSError      – not Windows, or eject command failed
+      OSError      – not Windows, eject command failed, or the drive is still
+                     mounted after EJECT_TIMEOUT_S
     """
     device = find_device()
     if device is None:
@@ -115,8 +130,6 @@ def eject_device() -> None:
 
     if sys.platform != "win32":
         raise OSError("Safe eject is only supported on Windows")
-
-    import subprocess
 
     drive = device.mount_point.rstrip("\\/")
     script = (
@@ -127,9 +140,17 @@ def eject_device() -> None:
         ["powershell", "-NoProfile", "-Command", script],
         capture_output=True,
         text=True,
+        # No console window flash when running as the windowless exe
+        creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0),
     )
     if result.returncode != 0:
         raise OSError(f"Eject failed: {result.stderr.strip() or 'unknown error'}")
+
+    if not _wait_until_unmounted(Path(device.mount_point), EJECT_TIMEOUT_S):
+        raise OSError(
+            "Windows did not eject the device — it may still be in use. "
+            "Close anything using it and try again."
+        )
 
 
 def list_device_books() -> list[dict]:
@@ -277,6 +298,20 @@ def send_book(book_path: Path) -> dict:
 # ---------------------------------------------------------------------------
 # Helpers
 # ---------------------------------------------------------------------------
+
+
+def _wait_until_unmounted(mount: Path, timeout: float) -> bool:
+    """Poll until mount no longer exists; return False if it outlives timeout."""
+    deadline = time.monotonic() + timeout
+    while True:
+        try:
+            if not mount.exists():
+                return True
+        except OSError:
+            return True  # "device does not exist" — it's gone
+        if time.monotonic() >= deadline:
+            return False
+        time.sleep(0.25)
 
 
 def _is_candidate_drive(opts: str, platform: str = sys.platform) -> bool:
