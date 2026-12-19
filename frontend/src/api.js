@@ -43,10 +43,11 @@ export async function getBooks(params = {}) {
 
 /**
  * Trigger a library scan.
- * @returns {Promise<{scanned: number, added: number, updated: number}>}
+ * @param {{ force?: boolean }} [opts]  force: re-read every file, not just changed ones
+ * @returns {Promise<{scanned: number, added: number, updated: number, unchanged: number, removed: number, errors: number}>}
  */
-export async function scanLibrary() {
-    return request("/api/scan", { method: "POST" });
+export async function scanLibrary({ force = false } = {}) {
+    return request(`/api/scan${force ? "?force=1" : ""}`, { method: "POST" });
 }
 
 /**
@@ -97,7 +98,7 @@ export async function bulkStripWatermark(bookIds) {
 
 // ── Settings ─────────────────────────────────────────────────────────────────
 
-/** @returns {Promise<{library_path: string}>} */
+/** @returns {Promise<{library_path: string, device_books_folder: string}>} */
 export async function getSettings() {
     return request("/api/settings");
 }
@@ -108,7 +109,7 @@ export async function browseFolder() {
 }
 
 /**
- * @param {{ library_path?: string }} settings
+ * @param {{ library_path?: string, device_books_folder?: string }} settings
  * @returns {Promise<object>} Updated fields
  */
 export async function updateSettings(settings) {
@@ -121,7 +122,7 @@ export async function updateSettings(settings) {
 
 // ── Authors ──────────────────────────────────────────────────────────────────
 
-/** @returns {Promise<string[]>} Sorted list of author names. */
+/** @returns {Promise<Array<{name: string, count: number}>>} Authors sorted by name. */
 export async function getAuthors() {
     return request("/api/authors");
 }

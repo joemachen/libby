@@ -12,6 +12,8 @@ import { DevicePanel } from "./components/devicePanel.js";
 import { DeviceShelf } from "./components/deviceShelf.js";
 import { EditModal     } from "./components/editModal.js";
 import { SettingsModal } from "./components/settingsModal.js";
+import { DetailModal   } from "./components/detailModal.js";
+import { confirmDialog } from "./components/confirmDialog.js";
 
 // ── Application state ─────────────────────────────────────────────────────────
 
@@ -38,11 +40,13 @@ async function init() {
     DevicePanel.init(document.getElementById("device-panel"), {
         onConnected: async device => {
             toast(`Device connected — ${_fmtBytes(device.free_space)} free.`, "success");
+            DetailModal.setContext({ deviceConnected: true });
             await _refreshDeviceFilenames();
         },
         onDisconnected: () => {
             toast("Device disconnected.", "info");
             state.deviceFilenames = new Set();
+            DetailModal.setContext({ deviceConnected: false, onDevice: false });
             _render();
         },
         onSent: (title, res) => {
@@ -58,12 +62,24 @@ async function init() {
         onError: msg             => toast(msg, "error"),
     });
 
-    BookGrid.init(document.getElementById("book-grid"), {
+    const openEdit = (id, title) => {
+        const book = state.books.find(b => b.id === id);
+        EditModal.open(id, book?.title ?? title ?? "", book?.author ?? "", book?.cover_path ?? null);
+    };
+
+    DetailModal.init({
         onSend: (id, title) => DevicePanel.sendBook(id, title),
-        onEdit: (id, title) => {
+        onEdit: id => openEdit(id),
+        onSetStatus: setStatus,
+    });
+
+    BookGrid.init(document.getElementById("book-grid"), {
+        onOpen: id => {
             const book = state.books.find(b => b.id === id);
-            EditModal.open(id, book?.title ?? title, book?.author ?? "", book?.cover_path ?? null);
+            if (book) DetailModal.open(book, _deviceContext(book));
         },
+        onSend: (id, title) => DevicePanel.sendBook(id, title),
+        onEdit: openEdit,
         onCycleStatus: handleCycleStatus,
         onBulkSend: ids => DevicePanel.sendBooks(ids),
         onBulkStrip: ids => _handleBulkStrip(ids),
@@ -120,11 +136,16 @@ async function init() {
         const idx = state.books.findIndex(b => b.id === updated.id);
         if (idx !== -1) state.books[idx] = updated;
         _render();
+        DetailModal.update(updated);
         Sidebar.loadAuthors();   // an author may have been renamed or cleared
     });
 
     // A book was removed from the device via the shelf — refresh the badges
     document.addEventListener("device-books-changed", () => _refreshDeviceFilenames());
+
+    // Components that cannot import app.js raise toasts and scans as events
+    document.addEventListener("toast", e => toast(e.detail.message, e.detail.type));
+    document.addEventListener("scan-requested", e => handleScan({ force: !!e.detail?.force }));
 
     await loadBooks();
 }
@@ -161,18 +182,27 @@ async function loadBooks() {
     }
 }
 
-async function handleScan() {
+/**
+ * Scan the library folder and reload.
+ * @param {{ force?: boolean }} [opts]  force: re-read every file, not just changed ones
+ */
+async function handleScan({ force = false } = {}) {
     if (state.scanning) return;
     state.scanning = true;
     SearchBar.setScanning(true);
 
     try {
-        const result = await scanLibrary();
+        const result = await scanLibrary({ force });
         const { added, updated, removed, errors, scanned } = result;
-        const msg = `Scan complete — ${scanned} found, ${added} added, ${updated} updated` +
-                    (removed ? `, ${removed} removed` : "") +
-                    (errors ? `, ${errors} errors` : "") + ".";
-        toast(msg, added + updated > 0 ? "success" : "info");
+        const changes = [
+            added   && `${added} added`,
+            updated && `${updated} updated`,
+            removed && `${removed} removed`,
+        ].filter(Boolean);
+        const msg = `Scan complete — ${scanned} book${scanned !== 1 ? "s" : ""}` +
+                    (changes.length ? `: ${changes.join(", ")}` : ", nothing changed") +
+                    (errors ? `. ${errors} file${errors !== 1 ? "s" : ""} could not be read` : "") + ".";
+        toast(msg, errors ? "error" : changes.length ? "success" : "info");
         state.page = 1;
         await loadBooks();
         await Sidebar.loadAuthors();
@@ -184,13 +214,23 @@ async function handleScan() {
     }
 }
 
-async function handleCycleStatus(id, currentStatus) {
+function handleCycleStatus(id, currentStatus) {
     const next = { unread: "reading", reading: "read", read: "unread" }[currentStatus] ?? "reading";
+    return setStatus(id, next);
+}
+
+/**
+ * Set a book's read status and refresh wherever it is shown.
+ * @param {string} id
+ * @param {"unread"|"reading"|"read"} status
+ */
+async function setStatus(id, status) {
     try {
-        const updated = await updateReadStatus(id, next);
+        const updated = await updateReadStatus(id, status);
         const idx = state.books.findIndex(b => b.id === id);
         if (idx !== -1) state.books[idx] = updated;
         _render();
+        DetailModal.update(updated);
     } catch (err) {
         toast(err.message, "error");
     }
@@ -217,6 +257,8 @@ function toast(message, type = "info") {
     const el = document.createElement("div");
     el.className = `toast toast-${type}`;
     el.textContent = message;
+    el.title = "Click to dismiss";
+    if (type === "error") el.setAttribute("role", "alert");
     container.appendChild(el);
 
     // Trigger CSS transition on next frame
@@ -224,13 +266,32 @@ function toast(message, type = "info") {
         requestAnimationFrame(() => el.classList.add("toast-visible"));
     });
 
-    setTimeout(() => {
+    const dismiss = () => {
+        if (!el.isConnected) return;
         el.classList.remove("toast-visible");
         el.addEventListener("transitionend", () => el.remove(), { once: true });
-    }, 4000);
+        setTimeout(() => el.remove(), 400);   // in case the transition never fires
+    };
+    el.addEventListener("click", dismiss);
+    // Errors stay long enough to read; longer messages get more time
+    const base = type === "error" ? 9000 : 4000;
+    setTimeout(dismiss, base + Math.min(6000, message.length * 40));
 }
 
 // ── Kobo helpers ──────────────────────────────────────────────────────────────
+
+/**
+ * Device facts the detail view needs for one book.
+ * @param {object} book
+ * @returns {{ deviceConnected: boolean, onDevice: boolean }}
+ */
+function _deviceContext(book) {
+    const filename = (book.file_path || "").split(/[\\/]/).pop();
+    return {
+        deviceConnected: DevicePanel.isConnected(),
+        onDevice: state.deviceFilenames.has(filename),
+    };
+}
 
 /** Fetch the list of EPUBs on the device and update state.deviceFilenames. */
 async function _refreshDeviceFilenames() {
@@ -238,6 +299,8 @@ async function _refreshDeviceFilenames() {
         const books = await getDeviceBooks();
         state.deviceFilenames = new Set(books.map(b => b.filename));
         _render();
+        const shown = state.books.find(b => b.id === DetailModal.currentId());
+        if (shown) DetailModal.setContext(_deviceContext(shown));
     } catch {
         // Device may have been ejected between poll and fetch — ignore
     }
@@ -270,7 +333,12 @@ function _handleBulkSentResults(results) {
  */
 async function _handleBulkStrip(ids) {
     if (!ids.length) return;
-    if (!confirm(`Remove OceanofPDF watermark blocks from ${ids.length} book${ids.length !== 1 ? "s" : ""}?\n\nA .bak backup is saved next to each EPUB.`)) return;
+    const ok = await confirmDialog({
+        title: `Remove OceanofPDF watermark blocks from ${ids.length} book${ids.length !== 1 ? "s" : ""}?`,
+        message: "Each EPUB file is rewritten. The original is kept next to it as a .bak file.",
+        confirmLabel: "Remove watermark",
+    });
+    if (!ok) return;
 
     try {
         const { results } = await bulkStripWatermark(ids);

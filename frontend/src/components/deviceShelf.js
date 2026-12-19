@@ -9,6 +9,7 @@
  */
 
 import { getDeviceBooks, deleteDeviceBook } from "../api.js";
+import { confirmDialog } from "./confirmDialog.js";
 
 export const DeviceShelf = {
     _drawer: null,
@@ -35,8 +36,12 @@ export const DeviceShelf = {
                 const filename = row?.dataset.filename;
                 const title = row?.querySelector(".shelf-title-text")?.textContent ?? filename;
                 if (!filename) return;
-                if (!confirm(`Remove "${title}" from device?\n\nThis cannot be undone.`)) return;
-                this._handleDelete(filename, row);
+                confirmDialog({
+                    title: `Remove "${title}" from the device?`,
+                    message: "The file is deleted from the e-reader. Your library copy is not affected.",
+                    confirmLabel: "Remove",
+                    danger: true,
+                }).then(ok => { if (ok) this._handleDelete(filename, row); });
                 return;
             }
             // Tab switching
@@ -162,7 +167,9 @@ export const DeviceShelf = {
             document.dispatchEvent(new CustomEvent("device-books-changed"));
         } catch (err) {
             rowEl?.classList.remove("shelf-row-deleting");
-            alert(`Failed to remove book: ${err.message}`);
+            document.dispatchEvent(new CustomEvent("toast", {
+                detail: { message: `Couldn't remove the book: ${err.message}`, type: "error" },
+            }));
         }
     },
 };

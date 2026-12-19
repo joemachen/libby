@@ -10,6 +10,7 @@ const THEME_KEY = "libby-theme";
 
 let _dialog     = null;
 let _snapTheme  = null;   // theme when modal opened — restored on cancel
+let _loaded     = { library_path: "", device_books_folder: "" };   // values as last fetched
 
 export const SettingsModal = {
     async open() {
@@ -65,7 +66,19 @@ function _build() {
         <button type="button" class="btn-ghost settings-browse-btn" id="settings-browse">Browse…</button>
       </div>
     </label>
-    <p class="settings-hint">The folder scanned for EPUB files. Takes effect on the next scan.</p>
+    <p class="settings-hint">The folder scanned for EPUB files. Changing it starts a scan.</p>
+    <button type="button" class="btn-ghost settings-rescan-btn" id="settings-rescan">Rescan everything</button>
+    <p class="settings-hint">Re-reads every book, not only new or changed files. Read status is kept.</p>
+  </section>
+
+  <section class="settings-section">
+    <h3 class="settings-section-title">E-reader</h3>
+    <label class="settings-field-label">
+      Folder for sent books
+      <input type="text" id="settings-device-folder" class="settings-text-input"
+             placeholder="Device root" spellcheck="false" />
+    </label>
+    <p class="settings-hint">A folder on the e-reader, such as <code>Books</code>. Leave empty to copy books to the top level.</p>
   </section>
 
   <section class="settings-section">
@@ -115,6 +128,12 @@ function _build() {
     // Browse button — opens native OS folder picker via server
     d.querySelector("#settings-browse").addEventListener("click", () => _browse(d));
 
+    // Rescan everything — close, then let app.js run the scan and report it
+    d.querySelector("#settings-rescan").addEventListener("click", () => {
+        _cancel(d);
+        document.dispatchEvent(new CustomEvent("scan-requested", { detail: { force: true } }));
+    });
+
     // Save
     d.querySelector("#settings-save").addEventListener("click", () => _save(d));
 
@@ -139,10 +158,17 @@ async function _populate(d) {
     // Library path — fetch from server
     try {
         const data = await getSettings();
-        d.querySelector("#settings-library-path").value = data.library_path || "";
-    } catch {
-        d.querySelector("#settings-library-path").value = "";
+        _loaded = {
+            library_path: data.library_path || "",
+            device_books_folder: data.device_books_folder || "",
+        };
+    } catch (err) {
+        _loaded = { library_path: "", device_books_folder: "" };
+        errEl.textContent = `Couldn't load settings: ${err.message}`;
+        errEl.hidden = false;
     }
+    d.querySelector("#settings-library-path").value = _loaded.library_path;
+    d.querySelector("#settings-device-folder").value = _loaded.device_books_folder;
 }
 
 async function _browse(d) {
@@ -178,13 +204,24 @@ async function _save(d) {
     const theme = [...d.querySelectorAll("input[name='theme']")]
         .find(r => r.checked)?.value || "system";
 
+    const deviceFolder = d.querySelector("#settings-device-folder").value.trim();
+
+    // Send only what changed
+    const changes = {};
+    if (libraryPath && libraryPath !== _loaded.library_path) changes.library_path = libraryPath;
+    if (deviceFolder !== _loaded.device_books_folder) changes.device_books_folder = deviceFolder;
+
     try {
-        if (libraryPath) {
-            await updateSettings({ library_path: libraryPath });
-        }
+        if (Object.keys(changes).length) await updateSettings(changes);
         _applyTheme(theme);   // persist chosen theme to localStorage
         _snapTheme = theme;
         SettingsModal.close();
+        if (changes.library_path) {
+            document.dispatchEvent(new CustomEvent("scan-requested", { detail: { force: false } }));
+        }
+        if ("device_books_folder" in changes) {
+            document.dispatchEvent(new CustomEvent("device-books-changed"));
+        }
     } catch (err) {
         errEl.textContent = err.message;
         errEl.hidden = false;

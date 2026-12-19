@@ -17,11 +17,12 @@ export const BookGrid = {
     // Selection state
     _selectionMode: false,
     _selected: new Set(),   // Set of book ids
+    _anchorId: null,        // last card toggled — start of a shift-click range
 
     /**
      * Mount the component.
      * @param {HTMLElement} container
-     * @param {{ onSend?: Function, onEdit?: Function, onCycleStatus?: Function, onBulkSend?: Function }} callbacks
+     * @param {{ onOpen?: Function, onSend?: Function, onEdit?: Function, onCycleStatus?: Function, onBulkSend?: Function, onBulkStrip?: Function, onSelectToggle?: Function }} callbacks
      */
     init(container, callbacks = {}) {
         this.el = container;
@@ -70,6 +71,7 @@ export const BookGrid = {
     toggleSelectionMode() {
         this._selectionMode = !this._selectionMode;
         if (!this._selectionMode) this._selected.clear();
+        this._anchorId = null;
         this.el.classList.toggle("selection-mode", this._selectionMode);
         this._updateBulkBar();
         return this._selectionMode;
@@ -83,6 +85,7 @@ export const BookGrid = {
     /** Clear selection without leaving selection mode. */
     clearSelection() {
         this._selected.clear();
+        this._anchorId = null;
         this.el.querySelectorAll(".book-card[data-selected]").forEach(card => {
             card.removeAttribute("data-selected");
             const cb = card.querySelector(".card-checkbox");
@@ -103,29 +106,49 @@ export const BookGrid = {
                 return;
             }
 
-            // In selection mode, clicking anywhere on the card toggles selection
+            // In selection mode, clicking anywhere on the card toggles selection;
+            // shift-click selects the whole range from the last card toggled.
             if (this._selectionMode) {
                 const card = e.target.closest(".book-card");
                 if (!card) return;
                 e.stopPropagation();
-                const id = card.dataset.id;
-                const nowSelected = !this._selected.has(id);
-                this._toggleSelect(id, nowSelected);
-                const cardCb = card.querySelector(".card-checkbox");
-                if (cardCb) cardCb.checked = nowSelected;
+                if (e.shiftKey && this._anchorId) {
+                    this._selectRange(this._anchorId, card.dataset.id);
+                } else {
+                    this._toggleSelect(card.dataset.id, !this._selected.has(card.dataset.id));
+                }
                 return;
             }
 
-            // Normal mode — action buttons
+            // Normal mode — action buttons…
             const btn = e.target.closest("[data-action]");
-            if (!btn) return;
-            e.stopPropagation();
-            const { action, id } = btn.dataset;
-            const title = btn.closest(".book-card")
-                ?.querySelector(".book-title")?.textContent ?? "";
-            if (action === "send")         this.callbacks.onSend?.(id, title);
-            if (action === "edit")         this.callbacks.onEdit?.(id, title);
-            if (action === "cycle-status") this.callbacks.onCycleStatus?.(id, btn.dataset.status);
+            if (btn) {
+                e.stopPropagation();
+                const { action, id } = btn.dataset;
+                const title = btn.closest(".book-card")
+                    ?.querySelector(".book-title")?.textContent ?? "";
+                if (action === "send")         this.callbacks.onSend?.(id, title);
+                if (action === "edit")         this.callbacks.onEdit?.(id, title);
+                if (action === "cycle-status") this.callbacks.onCycleStatus?.(id, btn.dataset.status);
+                return;
+            }
+
+            // …otherwise a click on the card opens its detail view
+            const card = e.target.closest(".book-card:not(.book-card-skeleton)");
+            if (card) this.callbacks.onOpen?.(card.dataset.id);
+        });
+
+        // Keyboard: Enter / Space on a focused card acts like a click on it
+        this.el.addEventListener("keydown", e => {
+            if (e.key !== "Enter" && e.key !== " ") return;
+            if (!e.target.classList?.contains("book-card")) return;   // not a button inside it
+            e.preventDefault();
+            const id = e.target.dataset.id;
+            if (this._selectionMode) {
+                this._toggleSelect(id, !this._selected.has(id));
+            } else {
+                this.callbacks.onOpen?.(id);
+            }
         });
 
         // Broken cover images — replace with placeholder without re-rendering
@@ -153,12 +176,33 @@ export const BookGrid = {
         } else {
             this._selected.delete(id);
         }
-        // Update card attribute for CSS styling
+        this._anchorId = id;
+        // Update card attribute + checkbox to match
         const card = this.el.querySelector(`.book-card[data-id="${id}"]`);
         if (card) {
             card.toggleAttribute("data-selected", nowSelected);
+            const cb = card.querySelector(".card-checkbox");
+            if (cb) cb.checked = nowSelected;
         }
         this._updateBulkBar();
+    },
+
+    /** Select every card between two ids (inclusive), in grid order. */
+    _selectRange(fromId, toId) {
+        const ids = [...this.el.querySelectorAll(".book-card[data-id]")].map(c => c.dataset.id);
+        let a = ids.indexOf(fromId), b = ids.indexOf(toId);
+        if (a === -1 || b === -1) { this._toggleSelect(toId, true); return; }
+        if (a > b) [a, b] = [b, a];
+        ids.slice(a, b + 1).forEach(id => this._toggleSelect(id, true));
+        this._anchorId = toId;
+    },
+
+    /** Select every card on the page, or clear the selection if all are selected. */
+    _toggleSelectAll() {
+        const ids = [...this.el.querySelectorAll(".book-card[data-id]")].map(c => c.dataset.id);
+        const allSelected = ids.length > 0 && ids.every(id => this._selected.has(id));
+        ids.forEach(id => this._toggleSelect(id, !allSelected));
+        this._anchorId = null;
     },
 
     _createBulkBar() {
@@ -166,7 +210,10 @@ export const BookGrid = {
         bar.className = "bulk-action-bar";
         bar.setAttribute("aria-live", "polite");
         bar.innerHTML = `
-<span class="bulk-count"></span>
+<div class="bulk-left">
+  <span class="bulk-count"></span>
+  <button class="btn-ghost bulk-all-btn" type="button">Select all</button>
+</div>
 <div class="bulk-actions">
   <button class="btn-ghost bulk-strip-btn" disabled>🧹 Remove OceanofPDF watermark</button>
   <button class="btn-primary bulk-send-btn" disabled>📤 Send to device</button>
@@ -182,6 +229,8 @@ export const BookGrid = {
             const ids = this.getSelectedIds();
             if (ids.length) this.callbacks.onBulkStrip?.(ids);
         });
+
+        bar.querySelector(".bulk-all-btn").addEventListener("click", () => this._toggleSelectAll());
 
         bar.querySelector(".bulk-cancel-btn").addEventListener("click", () => {
             if (this._selectionMode) this.toggleSelectionMode();
@@ -202,6 +251,10 @@ export const BookGrid = {
             count === 0 ? "No books selected"
             : count === 1 ? "1 book selected"
             : `${count} books selected`;
+        const onPage = this.el.querySelectorAll(".book-card[data-id]").length;
+        const allBtn = this._bulkBar.querySelector(".bulk-all-btn");
+        allBtn.hidden = onPage === 0;
+        allBtn.textContent = onPage > 0 && count >= onPage ? "Select none" : "Select all";
         const sendBtn = this._bulkBar.querySelector(".bulk-send-btn");
         sendBtn.disabled = count === 0;
         const stripBtn = this._bulkBar.querySelector(".bulk-strip-btn");

@@ -67,6 +67,12 @@ html, body {
    sets display:inline-flex, which otherwise keeps "hidden" buttons visible). */
 [hidden] { display: none !important; }
 
+/* One visible keyboard-focus ring everywhere; mouse clicks don't show it. */
+:focus-visible {
+    outline: 2px solid var(--color-accent-hover);
+    outline-offset: 2px;
+}
+
 /* ── App shell ───────────────────────────────────────────────────────────── */
 #app {
     display: flex;
@@ -136,6 +142,10 @@ html, body {
     color: var(--color-text-muted);
     padding: 0 var(--space-2);
     margin-bottom: var(--space-1);
+}
+
+.sidebar-section-title--spaced {
+    margin-top: var(--space-4);
 }
 
 .author-list {
@@ -373,6 +383,7 @@ button:disabled { opacity: 0.4; cursor: not-allowed; }
     border: 1px solid var(--color-border);
     box-shadow: 0 8px 32px rgba(0, 0, 0, 0.5);
     pointer-events: auto;
+    cursor: pointer;
     max-width: 360px;
     opacity: 0;
     transform: translateY(8px);

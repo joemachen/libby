@@ -50,6 +50,7 @@ class _AppCase(unittest.TestCase):
         root = Path(self.tmp.name)
         import config as cfg
         self._orig = (cfg.DATA_PATH, cfg.DB_PATH, cfg.COVERS_PATH, cfg.LIBRARY_PATH)
+        self._orig_folder = cfg.DEVICE_BOOKS_FOLDER
         cfg.DATA_PATH = root / "data"
         cfg.DB_PATH = cfg.DATA_PATH / "test.db"
         cfg.COVERS_PATH = cfg.DATA_PATH / "covers"
@@ -66,6 +67,7 @@ class _AppCase(unittest.TestCase):
     def tearDown(self):
         import config as cfg
         cfg.DATA_PATH, cfg.DB_PATH, cfg.COVERS_PATH, cfg.LIBRARY_PATH = self._orig
+        cfg.DEVICE_BOOKS_FOLDER = self._orig_folder
         self.tmp.cleanup()
 
     def _edit(self, **fields):
@@ -212,6 +214,12 @@ class TestEditRoute(_AppCase):
         self.assertIsNone(resp.get_json()["data"]["author"])
         self.assertIsNone(read_package(self.epub).author)
         self.assertEqual(self.client.get("/api/authors").get_json()["data"], [])
+        row = self.client.get("/api/books").get_json()["data"]["books"][0]
+        self.assertIsNone(row["author_sort"])
+
+    def test_author_change_updates_sort_key(self):
+        resp = self._edit(author="Ursula K. Le Guin")
+        self.assertEqual(resp.get_json()["data"]["author_sort"], "Le Guin, Ursula K.")
 
     def test_empty_title_rejected(self):
         before = self.epub.read_bytes()
@@ -234,6 +242,82 @@ class TestEditRoute(_AppCase):
         resp = self.client.post(f"/api/books/{uuid.uuid4()}/edit", data={"title": "X"},
                                 content_type="multipart/form-data")
         self.assertEqual(resp.status_code, 404)
+
+
+# ---------------------------------------------------------------------------
+# Sorting, author counts, settings
+# ---------------------------------------------------------------------------
+
+class TestLibraryViews(_AppCase):
+
+    def setUp(self):
+        super().setUp()
+        import os
+        import config as cfg
+        lib = cfg.LIBRARY_PATH
+        _make_epub(lib / "b.epub", title="Zebra", author="Isaac Asimov")
+        _make_epub(lib / "c.epub", title="Children of Dune", author="Frank Herbert")
+        _make_epub(lib / "d.epub", title="Anonymous Tales", author=None)
+        # Give each file a distinct, known age (oldest first)
+        for age, name in enumerate(["dune.epub", "b.epub", "c.epub", "d.epub"]):
+            stamp = 1_700_000_000 + age * 86_400
+            os.utime(lib / name, (stamp, stamp))
+        self.client.post("/api/scan?force=1")
+
+    def _titles(self, sort: str) -> list[str]:
+        data = self.client.get(f"/api/books?sort={sort}").get_json()["data"]
+        return [b["title"] for b in data["books"]]
+
+    def test_sort_by_title(self):
+        self.assertEqual(self._titles("title"),
+                         ["Anonymous Tales", "Children of Dune", "Dune", "Zebra"])
+
+    def test_sort_by_author_uses_surname_and_puts_unknown_last(self):
+        """Regression: sorted by first name, with author-less books first."""
+        self.assertEqual(self._titles("author"),
+                         ["Zebra", "Children of Dune", "Dune", "Anonymous Tales"])
+
+    def test_unknown_sort_falls_back_to_title(self):
+        self.assertEqual(self._titles("id; DROP TABLE books"), self._titles("title"))
+
+    def test_authors_include_book_counts(self):
+        data = self.client.get("/api/authors").get_json()["data"]
+        self.assertEqual(data, [{"name": "Frank Herbert", "count": 2},
+                                {"name": "Isaac Asimov", "count": 1}])
+
+    def test_pages_do_not_overlap(self):
+        """Every sort ends in a unique tiebreaker, so paging never repeats a book."""
+        for sort in ("title", "author", "date_added"):
+            seen = []
+            for page in (1, 2):
+                data = self.client.get(f"/api/books?sort={sort}&limit=2&page={page}").get_json()["data"]
+                seen += [b["id"] for b in data["books"]]
+            self.assertEqual(len(set(seen)), 4, sort)
+
+
+class TestSettingsRoute(_AppCase):
+
+    def test_device_folder_round_trip(self):
+        import config as cfg
+        resp = self.client.post("/api/settings", json={"device_books_folder": " Books\\Fiction/ "})
+        self.assertEqual(resp.status_code, 200)
+        self.assertEqual(resp.get_json()["data"]["device_books_folder"], "Books/Fiction")
+        self.assertEqual(cfg.DEVICE_BOOKS_FOLDER, "Books/Fiction")
+        self.assertEqual(self.client.get("/api/settings").get_json()["data"]["device_books_folder"],
+                         "Books/Fiction")
+
+    def test_device_folder_can_be_cleared(self):
+        import config as cfg
+        self.client.post("/api/settings", json={"device_books_folder": "Books"})
+        self.client.post("/api/settings", json={"device_books_folder": ""})
+        self.assertEqual(cfg.DEVICE_BOOKS_FOLDER, "")
+
+    def test_device_folder_cannot_escape_the_device(self):
+        import config as cfg
+        for bad in ("../outside", "Books/../../x", "C:/Windows", "/etc", "\\\\server\\share"):
+            resp = self.client.post("/api/settings", json={"device_books_folder": bad})
+            self.assertEqual(resp.status_code, 400, bad)
+        self.assertEqual(cfg.DEVICE_BOOKS_FOLDER, self._orig_folder)
 
 
 if __name__ == "__main__":
