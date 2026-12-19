@@ -7,6 +7,7 @@ and the cover image out of the ZIP. Files whose size and modification time are
 unchanged since the last scan are skipped entirely.
 """
 
+import hashlib
 import io
 import logging
 import uuid
@@ -42,17 +43,27 @@ def scan_library(library_path: Path, force: bool = False) -> dict[str, int]:
     its record (and read status), and the read status of a pruned book is
     archived so it is restored if the book reappears.
 
-    Returns a dict with keys: scanned, added, updated, unchanged, removed, errors.
+    Byte-identical copies of a file (the same book saved in two folders) are
+    shown as one book: one copy is kept, the rest are counted as duplicates.
+    No file on disk is ever touched.
+
+    Returns a dict with keys: scanned (distinct books found), added, updated,
+    unchanged, removed, duplicates, errors.
     Raises FileNotFoundError if library_path does not exist.
     """
     if not library_path.exists():
         raise FileNotFoundError(f"Library path does not exist: {library_path}")
 
-    epub_paths = _find_epubs(library_path)
+    records = _known_files()
+    epub_paths, duplicate_paths = _drop_identical_copies(_find_epubs(library_path), records)
     counts: dict[str, int] = {
-        "scanned": 0, "added": 0, "updated": 0, "unchanged": 0, "removed": 0, "errors": 0,
+        "scanned": 0, "added": 0, "updated": 0, "unchanged": 0,
+        "removed": 0, "duplicates": len(duplicate_paths), "errors": 0,
     }
-    known = {} if force else _known_files()
+    known = {} if force else records
+    # Records of copies now folded into another book are dropped below, but
+    # that is not a book leaving the library, so it is not counted as removed.
+    folded_records = sum(1 for p in duplicate_paths if p in records)
 
     scanned_paths: set[str] = set()
     for path in epub_paths:
@@ -76,7 +87,7 @@ def scan_library(library_path: Path, force: bool = False) -> dict[str, int]:
             counts["errors"] += 1
             logging.warning("Failed to process %s: %s", path.name, exc)
 
-    counts["removed"] = _delete_stale_books(scanned_paths)
+    counts["removed"] = max(0, _delete_stale_books(scanned_paths) - folded_records)
     return counts
 
 
@@ -101,17 +112,77 @@ def _find_epubs(path: Path) -> list[Path]:
 # ---------------------------------------------------------------------------
 
 
+def _drop_identical_copies(
+    epub_paths: list[Path], records: dict[str, dict]
+) -> tuple[list[Path], set[str]]:
+    """Split epub_paths into (files to scan, resolved paths of redundant copies).
+
+    Files are duplicates only when their contents are byte-for-byte identical;
+    different editions of one title are both kept. Only files that share a
+    size are hashed, so a library without duplicates costs nothing extra.
+
+    Of each identical set, the copy kept is (in order of preference): one whose
+    library record carries a read status, so marking a book read is never lost;
+    then the most deeply nested one (the copy filed under an author folder
+    rather than a loose one); then the first by path.
+    """
+    by_size: dict[int, list[Path]] = {}
+    for path in epub_paths:
+        try:
+            by_size.setdefault(path.stat().st_size, []).append(path)
+        except OSError:
+            by_size.setdefault(-1 - len(by_size), []).append(path)   # unreadable: never a duplicate
+
+    duplicates: set[str] = set()
+    for same_size in by_size.values():
+        if len(same_size) < 2:
+            continue
+        by_hash: dict[str, list[Path]] = {}
+        for path in same_size:
+            digest = _file_digest(path)
+            if digest is not None:
+                by_hash.setdefault(digest, []).append(path)
+        for copies in by_hash.values():
+            if len(copies) < 2:
+                continue
+
+            def preference(path: Path) -> tuple[bool, int, str]:
+                """Sort key: lower sorts first, and the first is kept."""
+                record = records.get(str(path.resolve()))
+                has_status = bool(record) and record.get("read_status", "unread") != "unread"
+                return (not has_status, -len(path.parts), str(path).lower())
+
+            copies.sort(key=preference)
+            duplicates.update(str(p.resolve()) for p in copies[1:])
+
+    keep = [p for p in epub_paths if str(p.resolve()) not in duplicates]
+    return keep, duplicates
+
+
+def _file_digest(path: Path) -> str | None:
+    """Return the SHA-256 of a file's contents, or None if it cannot be read."""
+    digest = hashlib.sha256()
+    try:
+        with path.open("rb") as handle:
+            for chunk in iter(lambda: handle.read(1024 * 1024), b""):
+                digest.update(chunk)
+    except OSError as exc:
+        logging.warning("Could not read %s to check for duplicates: %s", path.name, exc)
+        return None
+    return digest.hexdigest()
+
+
 # resolve_id(candidate_id, file_path, title, author, file_size) -> final id
 IdResolver = Callable[[str, str, str, "str | None", int], str]
 
 
 def _known_files() -> dict[str, dict]:
-    """Return {file_path: {file_size, file_mtime, cover_path}} for every DB record."""
+    """Return {file_path: {file_size, file_mtime, cover_path, read_status}} for every DB record."""
     from database import get_db
 
     with get_db() as conn:
         rows = conn.execute(
-            "SELECT file_path, file_size, file_mtime, cover_path FROM books"
+            "SELECT file_path, file_size, file_mtime, cover_path, read_status FROM books"
         ).fetchall()
     return {row["file_path"]: dict(row) for row in rows}
 

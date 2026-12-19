@@ -193,7 +193,7 @@ async function handleScan({ force = false } = {}) {
 
     try {
         const result = await scanLibrary({ force });
-        const { added, updated, removed, errors, scanned } = result;
+        const { added, updated, removed, errors, scanned, duplicates } = result;
         const changes = [
             added   && `${added} added`,
             updated && `${updated} updated`,
@@ -201,6 +201,7 @@ async function handleScan({ force = false } = {}) {
         ].filter(Boolean);
         const msg = `Scan complete — ${scanned} book${scanned !== 1 ? "s" : ""}` +
                     (changes.length ? `: ${changes.join(", ")}` : ", nothing changed") +
+                    (duplicates ? `. ${duplicates} duplicate file${duplicates !== 1 ? "s" : ""} skipped` : "") +
                     (errors ? `. ${errors} file${errors !== 1 ? "s" : ""} could not be read` : "") + ".";
         toast(msg, errors ? "error" : changes.length ? "success" : "info");
         state.page = 1;

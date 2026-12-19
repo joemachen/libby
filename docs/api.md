@@ -136,11 +136,12 @@ renamed, moved, or removed and later restored.
 **Response `data`**
 
 ```json
-{ "scanned": 87, "added": 5, "updated": 2, "unchanged": 79, "removed": 1, "errors": 1 }
+{ "scanned": 87, "added": 5, "updated": 2, "unchanged": 79, "removed": 1, "duplicates": 3, "errors": 1 }
 ```
 
-`scanned` is the number of `.epub` files found; `errors` counts files that
-could not be read. `404` if the library folder does not exist.
+`scanned` is the number of distinct books found. `duplicates` counts files that
+are byte-for-byte copies of another file in the library; they are shown as one
+book and left untouched on disk. `errors` counts files that could not be read. `404` if the library folder does not exist.
 
 ### `PATCH /api/books/<id>/status`
 

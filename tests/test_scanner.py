@@ -472,26 +472,108 @@ class TestScanKeepsUserData(TestScanLibraryBase):
         """Same for an EPUB whose id came from its (old) path."""
         self._rename_roundtrip(identifier="isbn:9780553283686")
 
-    def test_duplicate_copies_both_listed(self):
-        """Two files sharing one dc:identifier are both in the library."""
-        import shutil
+    def test_editions_sharing_an_identifier_both_listed(self):
+        """Two different files sharing one dc:identifier are both in the library."""
         import config as cfg
         from scanner import scan_library
         from database import get_books
 
-        first = cfg.LIBRARY_PATH / "a.epub"
-        _make_epub(first, title="Dune", identifier=str(uuid.uuid4()))
-        shutil.copy(first, cfg.LIBRARY_PATH / "b.epub")
+        identifier = str(uuid.uuid4())
+        _make_epub(cfg.LIBRARY_PATH / "a.epub", title="Dune", identifier=identifier)
+        _make_epub(cfg.LIBRARY_PATH / "b.epub", title="Dune (revised)", identifier=identifier)
 
         counts = scan_library(cfg.LIBRARY_PATH)
-        self.assertEqual(counts["errors"], 0)
-        self.assertEqual(counts["added"], 2)
+        self.assertEqual((counts["errors"], counts["added"], counts["duplicates"]), (0, 2, 0))
 
         # Stable on rescan: no errors, no churn, still two distinct records
         counts = scan_library(cfg.LIBRARY_PATH)
         self.assertEqual((counts["errors"], counts["added"], counts["removed"]), (0, 0, 0))
         books = get_books()["books"]
         self.assertEqual(len({b["id"] for b in books}), 2)
+
+    def _two_identical_copies(self) -> tuple[Path, Path]:
+        """Create one book filed under an author folder plus a loose copy of it."""
+        import shutil
+        import config as cfg
+
+        filed = cfg.LIBRARY_PATH / "Frank Herbert" / "Dune (1)" / "Dune - Frank Herbert.epub"
+        filed.parent.mkdir(parents=True)
+        _make_epub(filed, title="Dune", author="Frank Herbert", identifier=str(uuid.uuid4()))
+        loose = cfg.LIBRARY_PATH / "Unsorted" / "Dune_-_Frank_Herbert.epub"
+        loose.parent.mkdir()
+        shutil.copy(filed, loose)
+        return filed, loose
+
+    def test_identical_copies_show_as_one_book(self):
+        """Regression: the same file in two folders appeared as two books."""
+        import config as cfg
+        from scanner import scan_library
+
+        filed, loose = self._two_identical_copies()
+        counts = scan_library(cfg.LIBRARY_PATH)
+
+        self.assertEqual((counts["scanned"], counts["added"], counts["duplicates"]), (1, 1, 1))
+        # The copy filed under the author folder is the one kept
+        self.assertEqual(self._only_book()["file_path"], str(filed.resolve()))
+        # Neither file is touched
+        self.assertTrue(filed.exists() and loose.exists())
+
+        counts = scan_library(cfg.LIBRARY_PATH)
+        self.assertEqual((counts["unchanged"], counts["added"], counts["removed"], counts["duplicates"]),
+                         (1, 0, 0, 1))
+
+    def test_existing_duplicate_records_are_folded_without_losing_status(self):
+        """A library scanned before this rule had both copies; the read one wins."""
+        import config as cfg
+        from scanner import scan_library, _drop_identical_copies
+        from database import get_books, update_read_status
+        from unittest.mock import patch
+
+        filed, loose = self._two_identical_copies()
+        # Reproduce the old behaviour: every file becomes a record
+        with patch("scanner._drop_identical_copies", side_effect=lambda paths, _: (paths, set())):
+            scan_library(cfg.LIBRARY_PATH)
+        books = get_books()["books"]
+        self.assertEqual(len(books), 2)
+        loose_record = next(b for b in books if b["file_path"] == str(loose.resolve()))
+        update_read_status(loose_record["id"], "read")
+
+        counts = scan_library(cfg.LIBRARY_PATH)
+
+        self.assertEqual((counts["duplicates"], counts["removed"], counts["errors"]), (1, 0, 0))
+        survivor = self._only_book()
+        self.assertEqual(survivor["id"], loose_record["id"])
+        self.assertEqual(survivor["read_status"], "read")
+
+    def test_deleting_the_kept_copy_keeps_the_book(self):
+        """Removing one of two copies from disk leaves the book in the library."""
+        import config as cfg
+        from scanner import scan_library
+        from database import update_read_status
+
+        filed, loose = self._two_identical_copies()
+        scan_library(cfg.LIBRARY_PATH)
+        before = self._only_book()
+        update_read_status(before["id"], "reading")
+
+        filed.unlink()
+        counts = scan_library(cfg.LIBRARY_PATH)
+
+        self.assertEqual((counts["duplicates"], counts["removed"], counts["errors"]), (0, 0, 0))
+        after = self._only_book()
+        self.assertEqual(after["file_path"], str(loose.resolve()))
+        self.assertEqual((after["id"], after["read_status"]), (before["id"], "reading"))
+
+    def test_same_size_different_content_is_not_a_duplicate(self):
+        import config as cfg
+        from scanner import _drop_identical_copies
+
+        one = cfg.LIBRARY_PATH / "one.epub"
+        two = cfg.LIBRARY_PATH / "two.epub"
+        one.write_bytes(b"A" * 1000)
+        two.write_bytes(b"B" * 1000)
+        keep, duplicates = _drop_identical_copies([one, two], {})
+        self.assertEqual((keep, duplicates), ([one, two], set()))
 
     def test_status_restored_after_library_emptied(self):
         """Scanning an empty folder prunes books but their status comes back."""

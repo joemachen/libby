@@ -44,7 +44,7 @@ export async function getBooks(params = {}) {
 /**
  * Trigger a library scan.
  * @param {{ force?: boolean }} [opts]  force: re-read every file, not just changed ones
- * @returns {Promise<{scanned: number, added: number, updated: number, unchanged: number, removed: number, errors: number}>}
+ * @returns {Promise<{scanned: number, added: number, updated: number, unchanged: number, removed: number, duplicates: number, errors: number}>}
  */
 export async function scanLibrary({ force = false } = {}) {
     return request(`/api/scan${force ? "?force=1" : ""}`, { method: "POST" });
