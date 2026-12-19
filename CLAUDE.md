@@ -37,7 +37,7 @@ In dev mode it's a plain Flask server at `http://127.0.0.1:5000`.
 |---|---|
 | Backend | Python 3.10+, Flask 3.x, SQLite (stdlib) |
 | Frontend | Vanilla JS (ES modules), HTML, CSS — **no build step, no npm** |
-| EPUB parsing | `ebooklib` + `Pillow` |
+| EPUB parsing | `lxml` + `zipfile` via `backend/opf.py`, `Pillow` for covers (`ebooklib` is test-only) |
 | Device detection | `psutil` |
 | Config | `python-dotenv` → `backend/config.py` |
 | WSGI server | `waitress` (production), Flask dev server (fallback) |
@@ -56,7 +56,8 @@ kobo-library/
 │   ├── config.py         All config (reads .env)
 │   ├── database.py       SQLite init, migrations, get_db() context manager
 │   ├── models.py         Book and Device dataclasses
-│   ├── scanner.py        EPUB scanner
+│   ├── opf.py            Shared OPF reader: metadata + cover resolution
+│   ├── scanner.py        EPUB scanner (incremental: skips unchanged files)
 │   ├── editor.py         ZIP-level EPUB editor (title, author, cover, OceanofPDF strip)
 │   └── device.py         Device detection + transfer (all brands)
 ├── frontend/
@@ -85,6 +86,7 @@ kobo-library/
 │   ├── test_database.py
 │   ├── test_device.py
 │   ├── test_editor.py
+│   ├── test_opf.py
 │   └── test_scanner.py
 ├── .github/workflows/
 │   ├── ci.yml            ubuntu-latest, pytest on every push to main
@@ -194,6 +196,14 @@ git tag v0.4.0 && git push origin v0.4.0
     is the pristine original and is never overwritten), then `os.replace`. `mimetype` stays first and
     stored. Never reintroduce whole-book `write_epub`.
 
+11. **One cover resolver.** Which archive entry is "the cover" is decided only
+    by `opf.find_cover_entry`. Scanner thumbnails and `editor.replace_cover`
+    both go through `opf.read_package`, so they can never disagree. Don't add
+    a second cover-picking heuristic anywhere else.
+12. **No ebooklib at runtime.** It loads every chapter into memory and mistypes
+    EPUB 3 covers. Runtime code reads EPUBs through `opf.py`; ebooklib exists
+    only in `requirements-dev.txt` to build test fixtures.
+
 ## Python conventions
 
 - Python 3.10+ features: `match`, `|` union types
@@ -204,6 +214,7 @@ git tag v0.4.0 && git push origin v0.4.0
 
 ```bat
 run.bat                   # Windows: set up venv, install deps, start server
-python -m pytest tests/   # Run all 85 tests
+pip install -r requirements-dev.txt   # pytest + fixture deps
+python -m pytest tests/   # Run all tests
 python launcher.py        # Dev mode (console + Ctrl-C)
 ```

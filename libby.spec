@@ -28,15 +28,9 @@ a = Analysis(
         'itsdangerous',
         'markupsafe',
         # EPUB parsing
-        'ebooklib',
-        'ebooklib.epub',
-        'ebooklib.plugins',
-        'ebooklib.plugins.base',
-        'ebooklib.utils',
         'lxml',
         'lxml.etree',
         'lxml._elementpath',
-        'lxml.html',
         # Image processing
         'PIL',
         'PIL.Image',
@@ -66,7 +60,8 @@ a = Analysis(
     hookspath=[],
     hooksconfig={},
     runtime_hooks=[],
-    excludes=[],
+    # Test-only dependency; never needed at runtime
+    excludes=['ebooklib'],
     noarchive=False,
     optimize=0,
 )

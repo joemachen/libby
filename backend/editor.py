@@ -13,6 +13,7 @@ re-serialization that can fail on real-world EPUBs).
 import html
 import io
 import os
+import posixpath
 import re
 import shutil
 import zipfile
@@ -22,12 +23,21 @@ from typing import Callable
 from lxml import etree
 from PIL import Image
 
+import opf
+
 _SUPPORTED_FORMATS = {"JPEG", "PNG", "WEBP"}
 
-# Namespaces used in the OPF package document.
-_DC_NS = "http://purl.org/dc/elements/1.1/"
-_OPF_NS = "http://www.idpf.org/2007/opf"
-_CONTAINER_NS = "urn:oasis:names:tc:opendocument:xmlns:container"
+MAX_COVER_SIZE = (600, 900)
+
+# Cover entry extension → (Pillow format, media-type). A replaced cover is
+# re-encoded in the format its archive entry already declares, so the bytes
+# always match the entry's name and manifest media-type.
+_COVER_FORMATS = {
+    ".jpg":  ("JPEG", "image/jpeg"),
+    ".jpeg": ("JPEG", "image/jpeg"),
+    ".png":  ("PNG",  "image/png"),
+    ".webp": ("WEBP", "image/webp"),
+}
 
 # Match a <div>/<p> block that contains an oceanofpdf.com reference WITHOUT
 # crossing into any nested block of the same type (the negative lookahead keeps
@@ -90,8 +100,15 @@ Transform = Callable[[str, bytes], "tuple[bytes, bool]"]
 # ---------------------------------------------------------------------------
 
 
-def _rewrite_epub(book_path: Path, transform: Transform) -> int:
+def _rewrite_epub(
+    book_path: Path,
+    transform: Transform,
+    extra_entries: dict[str, bytes] | None = None,
+) -> int:
     """Rewrite an EPUB zip entry-by-entry, atomically and with a backup.
+
+    `extra_entries` (archive name → bytes) are appended as new entries; each
+    counts as a change.
 
     `transform(name, data)` is called for every entry and must return
     `(possibly_modified_bytes, changed_flag)`. The new archive is written to a
@@ -128,6 +145,9 @@ def _rewrite_epub(book_path: Path, transform: Transform) -> int:
                 new_data = data
             new_entries.append((info, new_data))
 
+        extra_entries = extra_entries or {}
+        changed_count += len(extra_entries)
+
         if changed_count == 0:
             return 0
 
@@ -143,6 +163,8 @@ def _rewrite_epub(book_path: Path, transform: Transform) -> int:
                     zout.writestr("mimetype", data, compress_type=zipfile.ZIP_STORED)
                 else:
                     zout.writestr(info, data, compress_type=zipfile.ZIP_DEFLATED)
+            for name, data in extra_entries.items():
+                zout.writestr(name, data, compress_type=zipfile.ZIP_DEFLATED)
 
         # Success: back up the original, then atomically swap in the new file.
         # An existing .bak is never overwritten — it is the pristine original
@@ -159,17 +181,6 @@ def _rewrite_epub(book_path: Path, transform: Transform) -> int:
         raise
 
     return changed_count
-
-
-def _opf_path(book_path: Path) -> str:
-    """Return the archive-internal path of the OPF package document."""
-    with zipfile.ZipFile(book_path, "r") as z:
-        container = z.read("META-INF/container.xml")
-    root = etree.fromstring(container)
-    rootfile = root.find(f".//{{{_CONTAINER_NS}}}rootfile")
-    if rootfile is None or not rootfile.get("full-path"):
-        raise ValueError("EPUB container.xml has no rootfile full-path")
-    return rootfile.get("full-path")
 
 
 # ---------------------------------------------------------------------------
@@ -212,24 +223,21 @@ def write_metadata(book_path: Path, title: str | None, author: str | None) -> No
     if title is None and author is None:
         return
 
-    opf_name = _opf_path(book_path)
+    opf_name = opf.read_package(book_path).opf_name
 
     def _transform(name: str, data: bytes) -> "tuple[bytes, bool]":
         if name != opf_name:
             return data, False
 
         root = etree.fromstring(data)
-        metadata = root.find(f"{{{_OPF_NS}}}metadata")
-        if metadata is None:
-            # Some OPFs use an unprefixed/default-namespace metadata element.
-            metadata = root.find("metadata")
+        metadata = opf.child(root, "metadata")
         if metadata is None:
             raise ValueError("OPF has no <metadata> element")
 
         def _set(tag: str, value: str) -> None:
-            el = metadata.find(f"{{{_DC_NS}}}{tag}")
+            el = metadata.find(f"{{{opf.DC_NS}}}{tag}")
             if el is None:
-                el = etree.SubElement(metadata, f"{{{_DC_NS}}}{tag}")
+                el = etree.SubElement(metadata, f"{{{opf.DC_NS}}}{tag}")
             el.text = value
 
         if title is not None:
@@ -246,14 +254,17 @@ def write_metadata(book_path: Path, title: str | None, author: str | None) -> No
 
 
 def replace_cover(book_path: Path, image_path: Path) -> None:
-    """Replace the cover image with a resized (max 600×900) JPEG of image_path.
+    """Set the book's cover to a resized (max 600×900) copy of image_path.
 
-    Resolves the existing cover entry from the OPF manifest and replaces its
-    bytes in place. Writes a `.bak` backup and replaces the file atomically.
+    If the EPUB already has a cover (as resolved by opf.find_cover_entry — the
+    same choice the library thumbnail uses), that entry's bytes are replaced,
+    re-encoded in the entry's own format. If it has none, a new JPEG entry is
+    added and declared as the cover in the OPF. Writes a `.bak` backup and
+    replaces the file atomically.
 
     Raises:
       FileNotFoundError – EPUB or source image missing
-      ValueError        – unsupported image format, or no cover entry found
+      ValueError        – unsupported image format, or unreadable EPUB
     """
     if not book_path.exists():
         raise FileNotFoundError(f"EPUB not found: {book_path}")
@@ -263,82 +274,98 @@ def replace_cover(book_path: Path, image_path: Path) -> None:
         raise ValueError(
             f"Unsupported image format: {img.format!r}. Accepted: JPEG, PNG, WEBP."
         )
+    img.thumbnail(MAX_COVER_SIZE)
 
-    img.thumbnail((600, 900))
-    img = img.convert("RGB")
-    buf = io.BytesIO()
-    img.save(buf, "JPEG", quality=85)
-    jpeg_bytes = buf.getvalue()
+    package = opf.read_package(book_path)
 
-    opf_name = _opf_path(book_path)
-    cover_entry = _resolve_cover_entry(book_path, opf_name)
-    if cover_entry is None:
-        raise ValueError("No cover image found in EPUB to replace")
+    if package.cover_entry is None:
+        _add_cover(book_path, package.opf_name, _encode_cover(img, "JPEG"))
+        return
+
+    cover_entry = package.cover_entry
+    extension = posixpath.splitext(cover_entry)[1].lower()
+    image_format, _ = _COVER_FORMATS.get(extension, _COVER_FORMATS[".jpg"])
+    cover_bytes = _encode_cover(img, image_format)
 
     def _transform(name: str, data: bytes) -> "tuple[bytes, bool]":
         if name != cover_entry:
             return data, False
-        return jpeg_bytes, True
+        return cover_bytes, True
 
     _rewrite_epub(book_path, _transform)
 
 
-def _resolve_cover_entry(book_path: Path, opf_name: str) -> str | None:
-    """Return the archive-internal path of the cover image entry, or None.
+def _encode_cover(img: Image.Image, image_format: str) -> bytes:
+    """Encode a (pre-sized) image as JPEG, PNG or WEBP bytes."""
+    buf = io.BytesIO()
+    if image_format == "JPEG":
+        img.convert("RGB").save(buf, "JPEG", quality=85)
+    else:
+        if img.mode not in ("RGB", "RGBA"):
+            img = img.convert("RGBA" if "A" in img.getbands() else "RGB")
+        img.save(buf, image_format)
+    return buf.getvalue()
 
-    Priority: manifest item with properties="cover-image" → <meta name="cover">
-    idref → manifest id/href containing 'cover' → first image item. Hrefs are
-    resolved relative to the OPF document's directory.
+
+def _add_cover(book_path: Path, opf_name: str, jpeg_bytes: bytes) -> None:
+    """Add a new JPEG cover entry to an EPUB that has none and declare it in the OPF.
+
+    The image is stored next to the OPF. It is declared both ways readers look
+    for a cover: a manifest item with properties="cover-image" (EPUB 3) and a
+    <meta name="cover"> pointing at it (EPUB 2, and what Kobo uses).
     """
-    with zipfile.ZipFile(book_path, "r") as z:
-        opf_data = z.read(opf_name)
-    root = etree.fromstring(opf_data)
+    with zipfile.ZipFile(book_path, "r") as zf:
+        names = set(zf.namelist())
 
-    manifest = root.find(f"{{{_OPF_NS}}}manifest")
-    if manifest is None:
-        manifest = root.find("manifest")
-    if manifest is None:
-        return None
+    opf_dir = posixpath.dirname(opf_name)
+    stem, n = "libby-cover", 1
+    while posixpath.join(opf_dir, f"{stem}.jpg") in names:
+        n += 1
+        stem = f"libby-cover-{n}"
+    href = f"{stem}.jpg"
 
-    items = manifest.findall(f"{{{_OPF_NS}}}item")
-    if not items:
-        items = manifest.findall("item")
+    def _transform(name: str, data: bytes) -> "tuple[bytes, bool]":
+        if name != opf_name:
+            return data, False
 
-    opf_dir = os.path.dirname(opf_name)
+        root = etree.fromstring(data)
+        manifest = opf.child(root, "manifest")
+        if manifest is None:
+            raise ValueError("OPF has no <manifest> element")
 
-    def _resolve(href: str) -> str:
-        joined = os.path.join(opf_dir, href) if opf_dir else href
-        return os.path.normpath(joined).replace("\\", "/")
+        # Match the manifest's own namespace (bare in sloppy OPFs)
+        namespace = etree.QName(manifest).namespace
+        def _tag(local: str) -> str:
+            """Qualify a tag name with the manifest's namespace, if it has one."""
+            return f"{{{namespace}}}{local}" if namespace else local
 
-    # 1. properties="cover-image"
-    for it in items:
-        if "cover-image" in (it.get("properties") or ""):
-            return _resolve(it.get("href", ""))
+        item_id = stem
+        used_ids = {item.get("id") for item in opf.children(manifest, "item")}
+        while item_id in used_ids:
+            item_id += "-x"
 
-    # 2. <meta name="cover" content="<id>">
-    metadata = root.find(f"{{{_OPF_NS}}}metadata") or root.find("metadata")
-    cover_id = None
-    if metadata is not None:
-        for meta in metadata.findall(f"{{{_OPF_NS}}}meta") + metadata.findall("meta"):
-            if meta.get("name") == "cover":
-                cover_id = meta.get("content")
-                break
-    if cover_id:
-        for it in items:
-            if it.get("id") == cover_id:
-                return _resolve(it.get("href", ""))
+        item = etree.SubElement(manifest, _tag("item"))
+        item.set("id", item_id)
+        item.set("href", href)
+        item.set("media-type", "image/jpeg")
+        if (root.get("version") or "").startswith("3"):
+            item.set("properties", "cover-image")
 
-    # 3. id/href containing 'cover' among image items
-    image_items = [
-        it for it in items if (it.get("media-type") or "").startswith("image/")
-    ]
-    for it in image_items:
-        hay = f"{it.get('id', '')} {it.get('href', '')}".lower()
-        if "cover" in hay:
-            return _resolve(it.get("href", ""))
+        metadata = opf.child(root, "metadata")
+        if metadata is not None:
+            for stale in opf.children(metadata, "meta"):
+                if stale.get("name") == "cover":
+                    metadata.remove(stale)
+            meta = etree.SubElement(metadata, _tag("meta"))
+            meta.set("name", "cover")
+            meta.set("content", item_id)
 
-    # 4. first image item
-    if image_items:
-        return _resolve(image_items[0].get("href", ""))
+        new_data = etree.tostring(
+            root, xml_declaration=True, encoding="utf-8", standalone=True
+        )
+        return new_data, True
 
-    return None
+    _rewrite_epub(
+        book_path, _transform,
+        extra_entries={posixpath.join(opf_dir, href): jpeg_bytes},
+    )

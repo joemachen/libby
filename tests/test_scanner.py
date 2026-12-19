@@ -90,13 +90,9 @@ class TestFindEpubs(unittest.TestCase):
 class TestExtractIdentifier(unittest.TestCase):
     """Tests for _extract_identifier()."""
 
-    def _epub_with_id(self, raw_id: str):
-        """Return a minimal EpubBook with the given DC:identifier."""
-        from ebooklib import epub
-        book = epub.EpubBook()
-        book.set_identifier(raw_id)
-        book.set_title("X")
-        return book
+    def _epub_with_id(self, raw_id: str) -> str:
+        """Return the raw dc:identifier value as read from an EPUB's OPF."""
+        return raw_id
 
     def test_valid_uuid_identifier(self):
         """A plain UUID in DC:identifier is returned as-is."""
@@ -278,12 +274,91 @@ class TestScanLibrary(TestScanLibraryBase):
         _make_epub(epub_path, title="Foundation")
 
         scan_library(cfg.LIBRARY_PATH)
-        counts = scan_library(cfg.LIBRARY_PATH)
+        counts = scan_library(cfg.LIBRARY_PATH, force=True)
 
         self.assertEqual(counts["added"], 0)
         self.assertEqual(counts["updated"], 1)
         # Still only one record in DB
         self.assertEqual(get_books()["total"], 1)
+
+    def test_rescan_skips_unchanged_files(self):
+        """A file with the same size and mtime is not reopened."""
+        import config as cfg
+        from unittest.mock import patch
+        from scanner import scan_library
+
+        _make_epub(cfg.LIBRARY_PATH / "book.epub", title="Foundation")
+        scan_library(cfg.LIBRARY_PATH)
+
+        with patch("scanner._process_epub") as process:
+            counts = scan_library(cfg.LIBRARY_PATH)
+
+        process.assert_not_called()
+        self.assertEqual(counts["scanned"], 1)
+        self.assertEqual(counts["unchanged"], 1)
+        self.assertEqual((counts["added"], counts["updated"], counts["errors"]), (0, 0, 0))
+
+    def test_rescan_picks_up_modified_file(self):
+        """A file whose contents changed on disk is re-read and updated."""
+        import os
+        import config as cfg
+        from scanner import scan_library
+        from database import get_books
+
+        epub_path = cfg.LIBRARY_PATH / "book.epub"
+        ident = str(uuid.uuid4())
+        _make_epub(epub_path, title="Old Title", identifier=ident)
+        scan_library(cfg.LIBRARY_PATH)
+
+        _make_epub(epub_path, title="New Title", identifier=ident)
+        stat = epub_path.stat()
+        os.utime(epub_path, ns=(stat.st_atime_ns, stat.st_mtime_ns + 2_000_000_000))
+        counts = scan_library(cfg.LIBRARY_PATH)
+
+        self.assertEqual((counts["updated"], counts["unchanged"]), (1, 0))
+        self.assertEqual(get_books()["books"][0]["title"], "New Title")
+
+    def test_rescan_rebuilds_missing_thumbnail(self):
+        """An unchanged file is still re-read if its cover thumbnail was deleted."""
+        import config as cfg
+        from scanner import scan_library
+
+        import io, zipfile
+        from PIL import Image
+        epub_path = cfg.LIBRARY_PATH / "book.epub"
+        _make_epub(epub_path, title="Covered")
+        # Give the fixture a cover by appending an image + manifest item
+        buf = io.BytesIO()
+        Image.new("RGB", (60, 90), (200, 30, 30)).save(buf, "PNG")
+        with zipfile.ZipFile(epub_path) as z:
+            entries = {n: z.read(n) for n in z.namelist()}
+        opf_name = next(n for n in entries if n.endswith(".opf"))
+        entries[opf_name] = entries[opf_name].replace(
+            b"</manifest>",
+            b'<item id="cover" href="cover.png" media-type="image/png"/></manifest>',
+        )
+        entries[opf_name.rsplit("/", 1)[0] + "/cover.png"] = buf.getvalue()
+        with zipfile.ZipFile(epub_path, "w") as z:
+            for name, data in entries.items():
+                z.writestr(name, data)
+
+        scan_library(cfg.LIBRARY_PATH)
+        thumbs = list(cfg.COVERS_PATH.glob("*.jpg"))
+        self.assertEqual(len(thumbs), 1)
+        thumbs[0].unlink()
+
+        counts = scan_library(cfg.LIBRARY_PATH)
+        self.assertEqual(counts["updated"], 1)
+        self.assertTrue(thumbs[0].exists())
+
+    def test_unreadable_file_counted_as_error(self):
+        """A corrupt .epub is reported in the error count, not silently ignored."""
+        import config as cfg
+        from scanner import scan_library
+
+        (cfg.LIBRARY_PATH / "corrupt.epub").write_bytes(b"not an epub")
+        counts = scan_library(cfg.LIBRARY_PATH)
+        self.assertEqual((counts["scanned"], counts["errors"], counts["added"]), (1, 1, 0))
 
     def test_removed_count_is_zero_when_nothing_deleted(self):
         """scan_library() returns removed=0 when all files still exist."""

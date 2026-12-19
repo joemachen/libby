@@ -22,6 +22,7 @@ class Book:
     description: Optional[str] = None
     cover_path: Optional[str] = None   # Path to extracted JPEG cover
     file_size: Optional[int] = None    # Bytes
+    file_mtime: Optional[int] = None   # File modification time (ns) at last scan
     read_status: str = "unread"        # unread | reading | read
 
     def to_dict(self) -> dict:
@@ -36,6 +37,7 @@ class Book:
             "file_path": self.file_path,
             "cover_path": self.cover_path,
             "file_size": self.file_size,
+            "file_mtime": self.file_mtime,
             "date_added": self.date_added,
             "read_status": self.read_status,
         }
@@ -54,6 +56,7 @@ class Book:
             description=data.get("description"),
             cover_path=data.get("cover_path"),
             file_size=data.get("file_size"),
+            file_mtime=data.get("file_mtime"),
             read_status=data.get("read_status", "unread"),
         )
 

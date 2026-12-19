@@ -12,7 +12,7 @@ from typing import Generator
 import config
 
 # Increment this when adding a new migration step below.
-CURRENT_SCHEMA_VERSION = 2
+CURRENT_SCHEMA_VERSION = 3
 
 
 @contextmanager
@@ -105,6 +105,7 @@ def _run_migrations(conn: sqlite3.Connection) -> None:
     migrations: list[tuple[int, callable]] = [
         # (target_version, migration_function)
         (2, _migrate_v2),
+        (3, _migrate_v3),
     ]
 
     current = _get_schema_version(conn)
@@ -134,6 +135,18 @@ def _migrate_v2(conn: sqlite3.Connection) -> None:
                archived_at TEXT NOT NULL
            )"""
     )
+
+
+def _migrate_v3(conn: sqlite3.Connection) -> None:
+    """Add books.file_mtime so scans can skip files that have not changed.
+
+    Existing rows get NULL, which the scanner treats as "changed" — so the
+    first scan after upgrading re-reads every book once (picking up improved
+    cover detection) and later scans are incremental.
+    """
+    columns = {row["name"] for row in conn.execute("PRAGMA table_info(books)")}
+    if "file_mtime" not in columns:
+        conn.execute("ALTER TABLE books ADD COLUMN file_mtime INTEGER")
 
 
 def row_to_dict(row: sqlite3.Row) -> dict:

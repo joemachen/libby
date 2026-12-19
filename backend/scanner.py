@@ -1,6 +1,10 @@
 """
 EPUB folder scanner and metadata extractor.
 Entry point: scan_library(). Processes EPUBs one-by-one and upserts into the DB.
+
+Metadata and the cover come from opf.py, which reads only the package document
+and the cover image out of the ZIP. Files whose size and modification time are
+unchanged since the last scan are skipped entirely.
 """
 
 import io
@@ -10,16 +14,11 @@ from datetime import datetime, timezone
 from pathlib import Path
 from typing import Callable
 
-import ebooklib
-from ebooklib import epub
-from PIL import Image, UnidentifiedImageError
+from PIL import Image
 
 import config
+import opf
 from models import Book
-
-# ebooklib is verbose about missing/optional elements — silence below ERROR
-logging.getLogger("ebooklib").setLevel(logging.ERROR)
-logging.getLogger("ebooklib.epub").setLevel(logging.ERROR)
 
 MAX_COVER_WIDTH = 400
 MAX_COVER_HEIGHT = 600
@@ -30,42 +29,66 @@ MAX_COVER_HEIGHT = 600
 # ---------------------------------------------------------------------------
 
 
-def scan_library(library_path: Path) -> dict[str, int]:
+def scan_library(library_path: Path, force: bool = False) -> dict[str, int]:
     """
     Recursively scan library_path for EPUBs, extract metadata, and upsert into DB.
+
+    A file already in the DB with the same size and modification time is
+    counted as unchanged and not reopened (unless force is True, which
+    re-reads every file — e.g. after cover-detection logic changes).
 
     After upserting, deletes any DB records whose file_path is no longer present
     on disk (the folder is the source of truth). A renamed or moved file keeps
     its record (and read status), and the read status of a pruned book is
     archived so it is restored if the book reappears.
 
-    Returns a dict with keys: scanned, added, updated, removed, errors.
+    Returns a dict with keys: scanned, added, updated, unchanged, removed, errors.
     Raises FileNotFoundError if library_path does not exist.
     """
     if not library_path.exists():
         raise FileNotFoundError(f"Library path does not exist: {library_path}")
 
     epub_paths = _find_epubs(library_path)
-    counts: dict[str, int] = {"scanned": 0, "added": 0, "updated": 0, "removed": 0, "errors": 0}
+    counts: dict[str, int] = {
+        "scanned": 0, "added": 0, "updated": 0, "unchanged": 0, "removed": 0, "errors": 0,
+    }
+    known = {} if force else _known_files()
 
     scanned_paths: set[str] = set()
     for path in epub_paths:
         counts["scanned"] += 1
-        scanned_paths.add(str(path.resolve()))
+        resolved = str(path.resolve())
+        scanned_paths.add(resolved)
         try:
+            if _is_unchanged(path, known.get(resolved)):
+                counts["unchanged"] += 1
+                continue
             book = _process_epub(path, resolve_id=_resolve_book_id)
-            if book is not None:
-                added, updated = _upsert_book(book)
-                if added:
-                    counts["added"] += 1
-                elif updated:
-                    counts["updated"] += 1
+            if book is None:
+                counts["errors"] += 1
+                continue
+            added, updated = _upsert_book(book)
+            if added:
+                counts["added"] += 1
+            elif updated:
+                counts["updated"] += 1
         except Exception as exc:
             counts["errors"] += 1
             logging.warning("Failed to process %s: %s", path.name, exc)
 
     counts["removed"] = _delete_stale_books(scanned_paths)
     return counts
+
+
+def refresh_cover(book_path: Path, book_id: str) -> str | None:
+    """Re-extract a book's cover thumbnail from its EPUB; return the new cover URL.
+
+    Called after a cover edit. Uses the same cover selection as the editor, so
+    the thumbnail is always the image that was just replaced. Returns None if
+    the EPUB has no usable cover.
+    """
+    package = opf.read_package(book_path)
+    return cover_url_for(book_id, _extract_cover(book_path, package, book_id))
 
 
 def _find_epubs(path: Path) -> list[Path]:
@@ -82,68 +105,78 @@ def _find_epubs(path: Path) -> list[Path]:
 IdResolver = Callable[[str, str, str, "str | None", int], str]
 
 
+def _known_files() -> dict[str, dict]:
+    """Return {file_path: {file_size, file_mtime, cover_path}} for every DB record."""
+    from database import get_db
+
+    with get_db() as conn:
+        rows = conn.execute(
+            "SELECT file_path, file_size, file_mtime, cover_path FROM books"
+        ).fetchall()
+    return {row["file_path"]: dict(row) for row in rows}
+
+
+def _is_unchanged(epub_path: Path, known: dict | None) -> bool:
+    """True if the file matches its DB record and its cover thumbnail still exists."""
+    if known is None or known["file_mtime"] is None:
+        return False
+    stat = epub_path.stat()
+    if stat.st_size != known["file_size"] or stat.st_mtime_ns != known["file_mtime"]:
+        return False
+    cover_path: str | None = known["cover_path"]
+    if cover_path:
+        return (config.COVERS_PATH / Path(cover_path.split("?")[0]).name).exists()
+    return True
+
+
 def _process_epub(epub_path: Path, resolve_id: IdResolver | None = None) -> Book | None:
     """
     Open a single EPUB and extract all metadata and cover image.
-    Returns None if the file cannot be read by ebooklib.
+    Returns None if the file cannot be read as an EPUB.
 
     resolve_id, when given, maps the id derived from the file to the id the
     library should use for it (see _resolve_book_id). It runs before the cover
     is extracted so the cover is saved under the final id.
     """
     try:
-        epub_book = epub.read_epub(str(epub_path), options={"ignore_ncx": True})
-    except Exception as exc:
-        logging.warning("ebooklib could not read %s: %s", epub_path.name, exc)
+        package = opf.read_package(epub_path)
+    except opf.EpubReadError as exc:
+        logging.warning("Could not read %s: %s", epub_path.name, exc)
         return None
 
+    stat = epub_path.stat()
     file_path = str(epub_path.resolve())
-    file_size = epub_path.stat().st_size
-    title = _get_dc(epub_book, "title") or epub_path.stem
-    author = _get_dc(epub_book, "creator")
-    book_id = _extract_identifier(epub_book, epub_path)
+    title = package.title or epub_path.stem
+    book_id = _extract_identifier(package.identifier, epub_path)
     if resolve_id is not None:
-        book_id = resolve_id(book_id, file_path, title, author, file_size)
-    publisher = _get_dc(epub_book, "publisher")
-    language = _get_dc(epub_book, "language")
-    description = _get_dc(epub_book, "description")
+        book_id = resolve_id(book_id, file_path, title, package.author, stat.st_size)
 
-    cover_file = _extract_cover(epub_book, book_id)
-    cover_url = cover_url_for(book_id, cover_file)
+    cover_file = _extract_cover(epub_path, package, book_id)
 
     return Book(
         id=book_id,
         title=title,
-        author=author,
-        publisher=publisher,
-        language=language,
-        description=description,
+        author=package.author,
+        publisher=package.publisher,
+        language=package.language,
+        description=package.description,
         file_path=file_path,
-        cover_path=cover_url,
-        file_size=file_size,
+        cover_path=cover_url_for(book_id, cover_file),
+        file_size=stat.st_size,
+        file_mtime=stat.st_mtime_ns,
         date_added=datetime.now(timezone.utc).isoformat(),
     )
 
 
-def _get_dc(epub_book: epub.EpubBook, field: str) -> str | None:
-    """Extract the first DC metadata value for field, or None if absent."""
-    values = epub_book.get_metadata("DC", field)
-    if values:
-        val = values[0][0]
-        return val.strip() if isinstance(val, str) and val.strip() else None
-    return None
-
-
-def _extract_identifier(epub_book: epub.EpubBook, epub_path: Path) -> str:
+def _extract_identifier(raw: str | None, epub_path: Path) -> str:
     """
     Return a stable UUID string for the book.
     Priority:
-      1. Well-formed UUID from DC:identifier (strips urn:uuid: prefix)
+      1. Well-formed UUID from dc:identifier (strips urn:uuid: prefix)
       2. Deterministic UUID5 derived from the resolved file path URI
     """
-    raw = _get_dc(epub_book, "identifier")
     if raw:
-        candidate = raw.removeprefix("urn:uuid:").strip()
+        candidate = raw.strip().removeprefix("urn:uuid:").strip()
         try:
             return str(uuid.UUID(candidate))
         except ValueError:
@@ -169,51 +202,24 @@ def cover_url_for(book_id: str, cover_file: Path | None) -> str | None:
     return f"/covers/{book_id}.jpg?v={cover_file.stat().st_mtime_ns}"
 
 
-def _extract_cover(epub_book: epub.EpubBook, book_id: str) -> Path | None:
+def _extract_cover(epub_path: Path, package: opf.Package, book_id: str) -> Path | None:
     """
-    Find the cover image in the EPUB, resize to at most 400×600, save as JPEG.
-    Returns the saved Path or None if no cover is found / image is unreadable.
+    Read the package's cover image, resize to at most 400×600, save as JPEG.
+    Returns the saved Path or None if there is no cover / the image is unreadable.
     """
-    item = _find_cover_item(epub_book)
-    if item is None:
+    if package.cover_entry is None:
         return None
 
     try:
-        img = Image.open(io.BytesIO(item.get_content()))
+        img = Image.open(io.BytesIO(opf.read_entry(epub_path, package.cover_entry)))
         img.thumbnail((MAX_COVER_WIDTH, MAX_COVER_HEIGHT), Image.LANCZOS)
         img = img.convert("RGB")
         dest = config.COVERS_PATH / f"{book_id}.jpg"
         img.save(str(dest), "JPEG", quality=85, optimize=True)
         return dest
-    except (UnidentifiedImageError, OSError, Exception) as exc:
-        logging.warning("Cover extraction failed for %s: %s", book_id, exc)
+    except Exception as exc:
+        logging.warning("Cover extraction failed for %s: %s", epub_path.name, exc)
         return None
-
-
-def _find_cover_item(epub_book: epub.EpubBook):
-    """
-    Locate the cover image item using three strategies in priority order:
-      1. Image item whose properties include 'cover-image' (EPUB 3)
-      2. Image item whose ID or filename contains 'cover' (EPUB 2)
-      3. First image in the manifest (last-resort fallback)
-    Returns the item object or None if the manifest has no images.
-    """
-    images = list(epub_book.get_items_of_type(ebooklib.ITEM_IMAGE))
-    if not images:
-        return None
-
-    for item in images:
-        props = getattr(item, "properties", []) or []
-        if "cover-image" in props:
-            return item
-
-    for item in images:
-        name = (item.get_name() or "").lower()
-        item_id = (item.id or "").lower()
-        if "cover" in name or "cover" in item_id:
-            return item
-
-    return images[0]
 
 
 # ---------------------------------------------------------------------------
@@ -348,12 +354,12 @@ def _upsert_book(book: Book) -> tuple[bool, bool]:
                     """UPDATE books SET
                            file_path = ?, title = ?, author = ?, publisher = ?,
                            language = ?, description = ?, cover_path = ?,
-                           file_size = ?
+                           file_size = ?, file_mtime = ?
                        WHERE id = ?""",
                     (
                         book.file_path, book.title, book.author, book.publisher,
                         book.language, book.description, book.cover_path,
-                        book.file_size, book.id,
+                        book.file_size, book.file_mtime, book.id,
                     ),
                 )
                 return False, True
@@ -368,13 +374,14 @@ def _upsert_book(book: Book) -> tuple[bool, bool]:
             conn.execute(
                 """INSERT INTO books
                        (id, title, author, publisher, language, description,
-                        file_path, cover_path, file_size, date_added, read_status)
-                   VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)""",
+                        file_path, cover_path, file_size, file_mtime,
+                        date_added, read_status)
+                   VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)""",
                 (
                     book.id, book.title, book.author, book.publisher,
                     book.language, book.description, book.file_path,
-                    book.cover_path, book.file_size, book.date_added,
-                    book.read_status,
+                    book.cover_path, book.file_size, book.file_mtime,
+                    book.date_added, book.read_status,
                 ),
             )
             return True, False
@@ -383,12 +390,12 @@ def _upsert_book(book: Book) -> tuple[bool, bool]:
         conn.execute(
             """UPDATE books SET
                    title = ?, author = ?, publisher = ?, language = ?,
-                   description = ?, cover_path = ?, file_size = ?
+                   description = ?, cover_path = ?, file_size = ?, file_mtime = ?
                WHERE file_path = ?""",
             (
                 book.title, book.author, book.publisher, book.language,
                 book.description, book.cover_path, book.file_size,
-                book.file_path,
+                book.file_mtime, book.file_path,
             ),
         )
         return False, True

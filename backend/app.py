@@ -11,7 +11,7 @@ from flask import Flask, jsonify, request, send_from_directory
 
 import config
 from database import init_db, get_books, get_authors, get_book_by_id, update_read_status, update_book_metadata, get_setting, set_setting
-from scanner import scan_library
+from scanner import scan_library, refresh_cover
 from device import (
     get_status as device_get_status,
     send_book as device_send_book,
@@ -75,9 +75,13 @@ def _register_api_routes(app: Flask) -> None:
 
     @app.route("/api/scan", methods=["POST"])
     def scan():
-        """Trigger a library scan; returns counts of scanned/added/updated/errors."""
+        """Trigger a library scan; returns per-outcome counts.
+
+        ?force=1 re-reads every EPUB instead of skipping unchanged files.
+        """
         try:
-            result = scan_library(config.LIBRARY_PATH)
+            force = request.args.get("force", "").lower() in {"1", "true"}
+            result = scan_library(config.LIBRARY_PATH, force=force)
             return jsonify({"status": "ok", "data": result})
         except FileNotFoundError as exc:
             return jsonify({"status": "error", "message": str(exc), "code": 404}), 404
@@ -241,14 +245,9 @@ def _register_api_routes(app: Flask) -> None:
                 try:
                     cover_file.save(str(tmp_path))
                     replace_cover(book_path, tmp_path)
-                    # Re-extract the cover from the updated EPUB to COVERS_PATH.
-                    # cover_url_for appends a cache-busting ?v=<mtime_ns> token so
-                    # the frontend refetches the new image instead of the cached one.
-                    from ebooklib import epub as epub_lib
-                    from scanner import _extract_cover, cover_url_for
-                    updated_epub = epub_lib.read_epub(str(book_path), options={"ignore_ncx": True})
-                    extracted = _extract_cover(updated_epub, book_id)
-                    new_cover_path = cover_url_for(book_id, extracted)
+                    # Re-extract the thumbnail; the URL carries a cache-busting
+                    # ?v=<mtime_ns> token so the frontend refetches the new image.
+                    new_cover_path = refresh_cover(book_path, book_id)
                 finally:
                     tmp_path.unlink(missing_ok=True)
 

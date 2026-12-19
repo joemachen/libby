@@ -161,7 +161,8 @@ class TestReplaceCover(unittest.TestCase):
     def test_replace_cover_resizes_large_image(self):
         """replace_cover resizes an oversized image to fit within 600×900."""
         import zipfile
-        from editor import replace_cover, _opf_path, _resolve_cover_entry
+        from editor import replace_cover
+        from opf import read_package
         from PIL import Image
 
         with tempfile.TemporaryDirectory() as tmp:
@@ -171,7 +172,7 @@ class TestReplaceCover(unittest.TestCase):
 
             replace_cover(epub_path, img_path)
 
-            cover_entry = _resolve_cover_entry(epub_path, _opf_path(epub_path))
+            cover_entry = read_package(epub_path).cover_entry
             self.assertIsNotNone(cover_entry, "No cover entry resolved after replace_cover")
 
             with zipfile.ZipFile(epub_path) as z:

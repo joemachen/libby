@@ -69,7 +69,7 @@ Alternatively, copy `.env.example` to `.env` and set `LIBRARY_PATH` before runni
 ```bat
 python -m venv venv
 venv\Scripts\activate
-pip install -r requirements.txt
+pip install -r requirements-dev.txt
 
 python -m pytest tests/ -v   # run tests
 python backend\app.py        # start dev server
@@ -97,7 +97,7 @@ GitHub Actions builds `Libby.exe` and publishes a release automatically.
 
 ## Tech stack
 
-- **Backend:** Python 3.10+, Flask 3, SQLite, ebooklib, Pillow, psutil, waitress
+- **Backend:** Python 3.10+, Flask 3, SQLite, lxml, Pillow, psutil, waitress
 - **Frontend:** Vanilla JS (ES modules), HTML, CSS — no build step
 - **Packager:** PyInstaller (single-file Windows exe)
 
