@@ -17,7 +17,7 @@ A local EPUB library manager for Windows with e-reader device integration (Kobo,
 - **Clean up EPUBs** — one-click removal of OceanofPDF watermark blocks, per-book or in bulk (a `.bak` backup is kept)
 - **Device integration** — auto-detects a connected e-reader (Kobo, PocketBook, Tolino, ONYX Boox) and copies books over, one at a time or in bulk
 - **Device shelf** — view what's on the device, delete books from it and eject it safely
-- **Library sync** — a scan picks up new and changed files and removes records for EPUBs deleted from disk; read status survives renames and moves
+- **Library sync** — a scan picks up new and changed files and removes records for EPUBs deleted from disk; read status survives renames and moves. Identical copies of a file in different folders show as one book
 - **Keyboard friendly** — every action is reachable without a mouse
 - **Responsive UI** — works at any window width
 
