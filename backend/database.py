@@ -262,7 +262,10 @@ def update_book_metadata(
     author: str | None,
     cover_path: str | None,
 ) -> dict | None:
-    """Update title/author/cover_path for a book. Only updates fields that are not None."""
+    """Update title/author/cover_path for a book. Only updates fields that are not None.
+
+    An empty-string author clears the author (stored as NULL).
+    """
     updates: list[str] = []
     params: list = []
 
@@ -272,7 +275,7 @@ def update_book_metadata(
 
     if author is not None:
         updates.append("author = ?")
-        params.append(author)
+        params.append(author or None)
 
     if cover_path is not None:
         updates.append("cover_path = ?")

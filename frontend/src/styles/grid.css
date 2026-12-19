@@ -2,6 +2,11 @@
 .book-grid {
     display: grid;
     grid-template-columns: repeat(auto-fill, minmax(148px, 1fr));
+    /* Rows must never shrink below a full card. Cards are overflow:hidden, so
+       with the default `auto` rows the grid squeezes every row to fit its own
+       height (clipping titles, down to slivers with many books) instead of
+       scrolling. */
+    grid-auto-rows: max-content;
     gap: var(--space-4);
     overflow-y: auto;
     align-content: start;

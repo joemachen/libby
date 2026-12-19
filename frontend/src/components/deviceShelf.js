@@ -159,6 +159,7 @@ export const DeviceShelf = {
             await deleteDeviceBook(filename);
             this._books = (this._books || []).filter(b => b.filename !== filename);
             this._renderBooks(this._books);
+            document.dispatchEvent(new CustomEvent("device-books-changed"));
         } catch (err) {
             rowEl?.classList.remove("shelf-row-deleting");
             alert(`Failed to remove book: ${err.message}`);

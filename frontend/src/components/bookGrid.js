@@ -32,11 +32,11 @@ export const BookGrid = {
 
     /**
      * Re-render the grid from the current app state.
-     * @param {{ books: object[], loading: boolean, search: string, author: string|null }} state
+     * @param {{ books: object[], loading: boolean, search: string, author: string|null, statusFilter: string|null }} state
      * @param {Set<string>} [koboFilenames]  – filenames currently on the Kobo device
      */
     render(state, koboFilenames = new Set()) {
-        const { books, loading, search, author } = state;
+        const { books, loading, search, author, statusFilter } = state;
 
         if (loading) {
             this.el.innerHTML = this._skeletons(10);
@@ -45,7 +45,7 @@ export const BookGrid = {
         }
 
         if (!books.length) {
-            const hasFilter = (search && search.trim()) || author;
+            const hasFilter = (search && search.trim()) || author || statusFilter;
             this.el.innerHTML = hasFilter
                 ? this._noResultsHTML()
                 : this._emptyLibraryHTML();
@@ -231,8 +231,8 @@ export const BookGrid = {
 <div class="empty-state">
   <div class="empty-icon">📚</div>
   <h2>Your library is empty</h2>
-  <p>Click <strong>Scan Library</strong> to import books from your configured folder,
-     or set <code>LIBRARY_PATH</code> in your <code>.env</code> file first.</p>
+  <p>Open <strong>Settings</strong> (the gear icon) to choose the folder that holds
+     your EPUBs, then click <strong>Scan Library</strong> to import them.</p>
 </div>`;
     },
 

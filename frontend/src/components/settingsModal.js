@@ -100,6 +100,11 @@ function _build() {
     // Cancel
     d.querySelector("#settings-cancel").addEventListener("click", () => _cancel(d));
 
+    // Esc fires "cancel" and closes the dialog natively — still revert the preview
+    d.addEventListener("cancel", () => {
+        if (_snapTheme !== null) _applyTheme(_snapTheme);
+    });
+
     // Live theme preview
     d.querySelectorAll("input[name='theme']").forEach(radio => {
         radio.addEventListener("change", () => {

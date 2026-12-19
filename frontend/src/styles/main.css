@@ -63,6 +63,10 @@ html, body {
     -webkit-font-smoothing: antialiased;
 }
 
+/* The hidden attribute must win over component display rules (e.g. .btn-icon
+   sets display:inline-flex, which otherwise keeps "hidden" buttons visible). */
+[hidden] { display: none !important; }
+
 /* ── App shell ───────────────────────────────────────────────────────────── */
 #app {
     display: flex;

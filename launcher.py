@@ -7,7 +7,9 @@ Frozen exe:  double-click Libby.exe      (system tray icon, app-mode browser win
 
 import ctypes
 from ctypes import wintypes
+import json
 import os
+import socket
 import subprocess
 import sys
 import tempfile
@@ -31,19 +33,87 @@ if getattr(sys, 'frozen', False):
 
     # console=False means sys.stdout/stderr are None — redirect to a log file
     # so errors are still capturable without a terminal window.
-    _log = open(_exe_dir / 'libby.log', 'w', buffering=1, encoding='utf-8')
+    # Append, so a second launch (which exits straight away after handing off
+    # to the running instance) doesn't wipe the running instance's log. Start
+    # over only once the file has grown large.
+    _log_path = _exe_dir / 'libby.log'
+    _log_mode = 'w' if _log_path.exists() and _log_path.stat().st_size > 1_000_000 else 'a'
+    _log = open(_log_path, _log_mode, buffering=1, encoding='utf-8')
     sys.stdout = _log
     sys.stderr = _log
 else:
     # Dev mode: add backend/ so we can `from app import create_app`.
     sys.path.insert(0, str(Path(__file__).parent / 'backend'))
 
-from app import create_app  # noqa: E402  (path configured above)
+import config  # noqa: E402  (path configured above)
+from app import create_app  # noqa: E402
 
 # ── Server config ─────────────────────────────────────────────────────────────
 
-PORT = int(os.getenv('PORT', '5000'))
-URL  = f'http://127.0.0.1:{PORT}'
+# The port Libby would like. If something else already holds it, _pick_port
+# falls back to a free one, so the port actually in use lives in _port.
+PREFERRED_PORT = int(os.getenv('PORT', '5000'))
+_port = PREFERRED_PORT
+
+
+def _url(port: int | None = None) -> str:
+    """Return the base URL of the Libby server on port (default: the active port)."""
+    return f'http://127.0.0.1:{_port if port is None else port}'
+
+
+def _port_file() -> Path:
+    """File recording the active port, so a second launch can find this instance."""
+    return config.DATA_PATH / 'libby.port'
+
+
+def _is_libby(port: int, timeout: float = 0.5) -> bool:
+    """Return True if a Libby server (not just any server) answers on port."""
+    try:
+        with urllib.request.urlopen(f'{_url(port)}/api/health', timeout=timeout) as resp:
+            return resp.status == 200 and json.load(resp).get('app') == 'libby'
+    except Exception:
+        return False
+
+
+def _find_running_instance() -> int | None:
+    """Return the port of an already-running Libby, or None.
+
+    Checks the port recorded by the last launch first (it may be a fallback
+    port), then the preferred port.
+    """
+    candidates: list[int] = []
+    try:
+        candidates.append(int(_port_file().read_text(encoding='utf-8').strip()))
+    except (OSError, ValueError):
+        pass
+    if PREFERRED_PORT not in candidates:
+        candidates.append(PREFERRED_PORT)
+    for port in candidates:
+        if _is_libby(port):
+            return port
+    return None
+
+
+def _pick_port(preferred: int) -> int:
+    """Return preferred if it can be bound on 127.0.0.1, else a free port."""
+    for candidate in (preferred, 0):   # 0 = let the OS choose
+        with socket.socket(socket.AF_INET, socket.SOCK_STREAM) as sock:
+            try:
+                sock.bind(('127.0.0.1', candidate))
+            except OSError:
+                continue
+            return sock.getsockname()[1]
+    raise OSError('No free port available on 127.0.0.1')
+
+
+def _wait_until_ready(timeout: float = 15.0) -> bool:
+    """Block until the server on the active port answers; False on timeout."""
+    deadline = time.monotonic() + timeout
+    while time.monotonic() < deadline:
+        if _is_libby(_port, timeout=0.3):
+            return True
+        time.sleep(0.1)
+    return False
 
 # Tracks the most-recently opened app-mode browser process so Quit can close it.
 _browser_proc: subprocess.Popen | None = None
@@ -61,10 +131,10 @@ def _run_server(flask_app) -> None:
     """Start the WSGI server. Intended to run in a daemon thread."""
     try:
         from waitress import serve
-        serve(flask_app, host='127.0.0.1', port=PORT, threads=4)
+        serve(flask_app, host='127.0.0.1', port=_port, threads=4)
     except ImportError:
         # Fallback for dev environments where waitress isn't installed.
-        flask_app.run(host='127.0.0.1', port=PORT, debug=False, use_reloader=False)
+        flask_app.run(host='127.0.0.1', port=_port, debug=False, use_reloader=False)
 
 
 # ── Browser helpers ───────────────────────────────────────────────────────────
@@ -92,8 +162,8 @@ def _find_app_browser() -> str | None:
 
 def _open_browser() -> None:
     """Open the app in the default browser (dev-mode fallback)."""
-    time.sleep(1.5)
-    webbrowser.open(URL)
+    _wait_until_ready()
+    webbrowser.open(_url())
 
 
 def _libby_browser_pids() -> list[int]:
@@ -163,26 +233,17 @@ def _ensure_app_window() -> None:
         _USER_DATA_DIR.mkdir(parents=True, exist_ok=True)
         _browser_proc = subprocess.Popen([
             browser,
-            f"--app={URL}",
+            f"--app={_url()}",
             f"--user-data-dir={_USER_DATA_DIR}",
         ])
     else:
-        webbrowser.open(URL)
+        webbrowser.open(_url())
 
 
 def _open_app_window() -> None:
     """Initial post-startup window open: wait for the server, then ensure window."""
-    time.sleep(1.5)
+    _wait_until_ready()
     _ensure_app_window()
-
-
-def _check_existing_instance() -> bool:
-    """Return True if another Libby is already serving on PORT."""
-    try:
-        with urllib.request.urlopen(f"{URL}/api/health", timeout=0.5) as resp:
-            return resp.status == 200
-    except Exception:
-        return False
 
 
 # ── System tray ───────────────────────────────────────────────────────────────
@@ -252,6 +313,10 @@ def _run_tray() -> None:
                     proc.terminate()
             except (psutil.NoSuchProcess, psutil.AccessDenied):
                 pass
+        try:
+            _port_file().unlink(missing_ok=True)
+        except OSError:
+            pass
         icon.stop()
         os._exit(0)
 
@@ -273,11 +338,22 @@ if __name__ == '__main__':
     # Single-instance gate: if another Libby is already serving, hand off to it
     # (focus its window or spawn one against its server) and exit silently.
     # This must run before create_app() so we don't even touch the DB.
-    if getattr(sys, 'frozen', False) and _check_existing_instance():
-        _ensure_app_window()
-        sys.exit(0)
+    if getattr(sys, 'frozen', False):
+        running_port = _find_running_instance()
+        if running_port is not None:
+            _port = running_port
+            _ensure_app_window()
+            sys.exit(0)
 
-    flask_app = create_app()
+    # Port 5000 is popular; if another program holds it, use a free port
+    # instead of opening a window onto somebody else's server.
+    _port = _pick_port(PREFERRED_PORT)
+
+    flask_app = create_app()   # also creates DATA_PATH
+    try:
+        _port_file().write_text(str(_port), encoding='utf-8')
+    except OSError:
+        pass   # only costs second-launch detection on a fallback port
 
     if getattr(sys, 'frozen', False):
         # ── Frozen exe ────────────────────────────────────────────────────────
@@ -290,7 +366,7 @@ if __name__ == '__main__':
     else:
         # ── Dev mode ──────────────────────────────────────────────────────────
         # Console is visible; Ctrl-C stops the server as usual.
-        print(f'Libby  {URL}')
+        print(f'Libby  {_url()}')
         print('Press Ctrl-C to stop.\n')
         threading.Thread(target=_open_browser, daemon=True).start()
         _run_server(flask_app)   # blocks until Ctrl-C
