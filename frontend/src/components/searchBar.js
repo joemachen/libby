@@ -5,7 +5,7 @@
 const SORT_OPTIONS = [
     { value: "title",      label: "Sort: Title" },
     { value: "author",     label: "Sort: Author" },
-    { value: "date_added", label: "Sort: Date Added" },
+    { value: "date_added", label: "Sort: Recently added" },
 ];
 
 export const SearchBar = {
@@ -88,10 +88,11 @@ export const SearchBar = {
     id="search-input"
     class="search-input"
     placeholder="Search by title or author…"
+    aria-label="Search by title or author"
     autocomplete="off"
     spellcheck="false"
   />
-  <select id="sort-select" class="sort-select">
+  <select id="sort-select" class="sort-select" aria-label="Sort books">
     ${SORT_OPTIONS.map(o =>
         `<option value="${o.value}">${o.label}</option>`
     ).join("")}
@@ -104,9 +105,9 @@ export const SearchBar = {
 <div class="book-count-bar">
   <span id="book-count-text" class="book-count-text"></span>
   <div class="pagination-controls">
-    <button id="prev-page" class="btn-icon" title="Previous page" hidden>‹</button>
+    <button id="prev-page" class="btn-icon" title="Previous page" aria-label="Previous page" hidden>‹</button>
     <span   id="page-info"  class="page-info"                          hidden></span>
-    <button id="next-page" class="btn-icon" title="Next page"     hidden>›</button>
+    <button id="next-page" class="btn-icon" title="Next page" aria-label="Next page" hidden>›</button>
   </div>
 </div>`;
 

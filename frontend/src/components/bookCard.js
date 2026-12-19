@@ -18,9 +18,14 @@ export function renderBookCard(book, { onDevice = false, selected = false } = {}
     const statusLabel = { unread: "Unread", reading: "Reading", read: "Read" };
     const status = book.read_status || "unread";
     const nextLabel = { unread: "mark Reading", reading: "mark Read", read: "mark Unread" }[status];
-    const statusDot = `<span class="status-dot status-${esc(status)}"
+    // A real button with a comfortable hit area; the dot is just its visual
+    const statusDot = `<button type="button" class="status-btn"
         data-action="cycle-status" data-id="${esc(book.id)}" data-status="${esc(status)}"
-        title="${esc(statusLabel[status])} — click to ${esc(nextLabel)}"></span>`;
+        title="${esc(statusLabel[status])} — click to ${esc(nextLabel)}"
+        aria-label="${esc(statusLabel[status])}. Click to ${esc(nextLabel)}"><span
+        class="status-dot status-${esc(status)}"></span></button>`;
+
+    const cardLabel = book.author ? `${book.title} by ${book.author}` : book.title;
 
     const onDeviceBadge = onDevice
         ? `<span class="on-kobo-badge" title="Already on device">On device</span>`
@@ -33,12 +38,13 @@ export function renderBookCard(book, { onDevice = false, selected = false } = {}
     </label>`;
 
     return `
-<article class="book-card" data-id="${esc(book.id)}" ${selected ? 'data-selected="true"' : ""}>
+<article class="book-card" data-id="${esc(book.id)}" tabindex="0"
+         aria-label="${esc(cardLabel)}" ${selected ? 'data-selected="true"' : ""}>
   <div class="book-cover">
     ${cover}
     ${onDeviceBadge}
     ${checkbox}
-    <div class="book-actions" aria-hidden="true">
+    <div class="book-actions">
       <button class="action-btn send-btn"
               data-action="send" data-id="${esc(book.id)}"
               title="Send to device">📤 Send to device</button>

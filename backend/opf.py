@@ -11,6 +11,7 @@ read — chapters, fonts and other images are never loaded.
 """
 
 import posixpath
+import re
 import zipfile
 from dataclasses import dataclass
 from pathlib import Path
@@ -130,6 +131,45 @@ def dc_text(root: etree._Element, field: str) -> str | None:
         if text:
             return text
     return None
+
+
+_NAME_SUFFIXES = frozenset({"jr", "jr.", "sr", "sr.", "ii", "iii", "iv"})
+_NAME_PARTICLES = frozenset({
+    "le", "la", "de", "del", "della", "di", "da", "du", "des", "van", "von",
+    "der", "den", "ten", "ter", "st.", "st", "mac", "bin", "ibn", "al",
+})
+_CO_AUTHOR_RE = re.compile(r"\s*(?:&|;|\band\b)\s*", re.IGNORECASE)
+
+
+def author_sort_key(author: str | None) -> str | None:
+    """Return the string to sort an author by ("Herbert, Frank"), or None.
+
+    Derived only from the displayed name, so every book by one author sorts
+    together. (The file-as value inside EPUBs is deliberately ignored: in
+    real libraries it is often junk such as "Unknown", which scattered an
+    author's books across the list.)
+
+    Takes the first listed author and puts the surname first: the last word,
+    skipping Jr./III etc. and keeping particles ("Le Guin", "van der Berg").
+    Names already written "Last, First" and single-word names are kept as-is.
+    """
+    if not author or not author.strip():
+        return None
+
+    name = _CO_AUTHOR_RE.split(author.strip(), maxsplit=1)[0].strip() or author.strip()
+    if "," in name:
+        return name
+    parts = name.split()
+    end = len(parts)                      # surname is parts[start:end]
+    if end > 2 and parts[-1].lower() in _NAME_SUFFIXES:
+        end -= 1
+    start = end - 1
+    while start > 1 and parts[start - 1].lower() in _NAME_PARTICLES:
+        start -= 1
+    if start < 1:
+        return name
+    rest = parts[:start] + parts[end:]
+    return f"{' '.join(parts[start:end])}, {' '.join(rest)}"
 
 
 def find_cover_entry(

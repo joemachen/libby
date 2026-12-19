@@ -58,6 +58,7 @@ kobo-library/
 │   ├── models.py         Book and Device dataclasses
 │   ├── opf.py            Shared OPF reader: metadata + cover resolution
 │   ├── scanner.py        EPUB scanner (incremental: skips unchanged files)
+│   ├── security.py       Request trust rules (loopback Host, same-origin writes)
 │   ├── editor.py         ZIP-level EPUB editor (title, author, cover, OceanofPDF strip)
 │   └── device.py         Device detection + transfer (all brands)
 ├── frontend/
@@ -74,15 +75,20 @@ kobo-library/
 │           ├── devicePanel.js    Header status pill + send/eject buttons
 │           ├── deviceShelf.js    Slide-out drawer listing books on device
 │           ├── editModal.js      Metadata edit dialog
+│           ├── detailModal.js    Book detail view (opened from a card)
+│           ├── confirmDialog.js  In-app confirm — use instead of window.confirm()
 │           └── settingsModal.js
 │       └── styles/
 │           ├── main.css
 │           ├── grid.css
 │           ├── modal.css
 │           ├── settings.css
+│           ├── detail.css        Detail view + confirm dialog
 │           ├── device.css        Connected-device state on #app
 │           └── device-shelf.css  Shelf drawer styles
 ├── tests/
+│   ├── test_app.py       Route tests (Flask test client)
+│   ├── test_launcher.py
 │   ├── test_database.py
 │   ├── test_device.py
 │   ├── test_editor.py

@@ -18,6 +18,7 @@ from device import (
     eject_device as device_eject,
     list_device_books as device_list_books,
     delete_device_book as device_delete_book,
+    normalize_device_folder,
 )
 from editor import write_metadata, replace_cover, strip_oceanofpdf
 from security import is_trusted_request
@@ -53,6 +54,11 @@ def create_app() -> Flask:
     saved_path = get_setting("library_path")
     if saved_path:
         config.LIBRARY_PATH = Path(saved_path)
+
+    # Same for the device subfolder ("" is a valid saved value: device root)
+    saved_folder = get_setting("device_books_folder")
+    if saved_folder is not None:
+        config.DEVICE_BOOKS_FOLDER = saved_folder
 
     # Register route blueprints / modules
     _register_request_guard(app)
@@ -391,13 +397,20 @@ def _register_api_routes(app: Flask) -> None:
         """Return current user-editable settings."""
         try:
             library_path = get_setting("library_path") or str(config.LIBRARY_PATH)
-            return jsonify({"status": "ok", "data": {"library_path": library_path}})
+            return jsonify({"status": "ok", "data": {
+                "library_path": library_path,
+                "device_books_folder": config.DEVICE_BOOKS_FOLDER,
+            }})
         except Exception as exc:
             return jsonify({"status": "error", "message": str(exc), "code": 500}), 500
 
     @app.route("/api/settings", methods=["POST"])
     def update_settings():
-        """Update one or more settings. library_path must exist on disk."""
+        """Update one or more settings.
+
+        library_path must exist on disk. device_books_folder is a folder on the
+        e-reader, relative to its root ("" = the root itself).
+        """
         try:
             body = request.get_json(silent=True) or {}
             updated: dict = {}
@@ -415,7 +428,15 @@ def _register_api_routes(app: Flask) -> None:
                 config.LIBRARY_PATH = p
                 updated["library_path"] = raw
 
+            if "device_books_folder" in body:
+                folder = normalize_device_folder(str(body["device_books_folder"]))
+                set_setting("device_books_folder", folder)
+                config.DEVICE_BOOKS_FOLDER = folder
+                updated["device_books_folder"] = folder
+
             return jsonify({"status": "ok", "data": updated})
+        except ValueError as exc:
+            return jsonify({"status": "error", "message": str(exc), "code": 400}), 400
         except Exception as exc:
             return jsonify({"status": "error", "message": str(exc), "code": 500}), 500
 

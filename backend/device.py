@@ -300,6 +300,22 @@ def send_book(book_path: Path) -> dict:
 # ---------------------------------------------------------------------------
 
 
+def normalize_device_folder(raw: str) -> str:
+    """Validate and tidy a books-folder setting; return it with "/" separators.
+
+    The folder is relative to the device root ("" means the root). Raises
+    ValueError for anything that could point outside the device: an absolute
+    path, a drive letter, or a ".." component.
+    """
+    folder = raw.strip().replace("\\", "/")
+    if folder.startswith("/") or ":" in folder:
+        raise ValueError("Device folder must be relative to the device, e.g. Books")
+    parts = [part for part in folder.split("/") if part and part != "."]
+    if ".." in parts:
+        raise ValueError("Device folder cannot contain '..'")
+    return "/".join(parts)
+
+
 def _wait_until_unmounted(mount: Path, timeout: float) -> bool:
     """Poll until mount no longer exists; return False if it outlives timeout."""
     deadline = time.monotonic() + timeout

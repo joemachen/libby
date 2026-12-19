@@ -21,8 +21,12 @@
     border: 1px solid var(--color-border);
     border-radius: var(--radius-lg);
     overflow: hidden;
-    cursor: default;
+    cursor: pointer;   /* the whole card opens the detail view */
     transition: transform 0.15s ease, box-shadow 0.15s ease, border-color 0.15s ease;
+}
+
+.book-card:focus-visible {
+    outline-offset: 3px;
 }
 
 .book-card:hover {
@@ -75,18 +79,30 @@
 /* ── Read-status dot ─────────────────────────────────────────────────────── */
 /* Lives in .book-title-row (meta area), not the cover corner, so it is never
    confused with the selection checkbox that appears in the cover corner. */
-.status-dot {
+/* The button is a 28px target; the 9px dot inside is only its visual. */
+.status-btn {
     flex-shrink: 0;
+    width: 28px;
+    height: 28px;
+    margin: -7px -8px -7px 0;   /* keep the dot where it was, optically */
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    background: transparent;
+    border-radius: 50%;
+}
+
+.status-btn:hover { background: var(--color-surface-hover); }
+
+.status-dot {
     width: 9px;
     height: 9px;
     border-radius: 50%;
     border: 1.5px solid rgba(0, 0, 0, 0.4);
-    margin-top: 4px;   /* optical alignment with first line of title text */
-    cursor: pointer;
-    transition: transform 0.12s ease, opacity 0.12s ease;
+    transition: transform 0.12s ease;
 }
 
-.status-dot:hover { transform: scale(1.35); opacity: 0.85; }
+.status-btn:hover .status-dot { transform: scale(1.35); }
 
 .status-dot.status-unread  { background: rgba(120, 120, 160, 0.35); border-color: rgba(120, 120, 160, 0.4); }
 .status-dot.status-reading { background: var(--color-reading); }
@@ -107,7 +123,14 @@
     backdrop-filter: blur(2px);
 }
 
-.book-card:hover .book-actions { opacity: 1; }
+.book-card:hover .book-actions,
+.book-card:focus-within .book-actions { opacity: 1; }
+
+/* Touch screens have no hover: a tap opens the detail view, which carries the
+   same actions, so the overlay must not sit invisibly on top of the cover. */
+@media (hover: none) {
+    .book-actions { display: none; }
+}
 
 .action-btn {
     width: 78%;
@@ -281,8 +304,8 @@
     display: block;
 }
 
-.selection-mode .book-card:hover .book-actions {
-    opacity: 0;
+.selection-mode .book-actions {
+    display: none;
 }
 
 /* Selected card: accent border + subtle highlight */
@@ -311,6 +334,12 @@
 
 .bulk-action-bar.bulk-bar-visible {
     transform: translateY(0);
+}
+
+.bulk-left {
+    display: flex;
+    align-items: center;
+    gap: var(--space-3);
 }
 
 .bulk-count {

@@ -157,6 +157,7 @@ def _process_epub(epub_path: Path, resolve_id: IdResolver | None = None) -> Book
         id=book_id,
         title=title,
         author=package.author,
+        author_sort=opf.author_sort_key(package.author),
         publisher=package.publisher,
         language=package.language,
         description=package.description,
@@ -164,8 +165,21 @@ def _process_epub(epub_path: Path, resolve_id: IdResolver | None = None) -> Book
         cover_path=cover_url_for(book_id, cover_file),
         file_size=stat.st_size,
         file_mtime=stat.st_mtime_ns,
-        date_added=datetime.now(timezone.utc).isoformat(),
+        date_added=file_added_time(epub_path),
     )
+
+
+def file_added_time(path: Path) -> str:
+    """Return when a file arrived in the library, as an ISO 8601 UTC timestamp.
+
+    Uses the file's creation time where the OS records one (on Windows that is
+    when the file was copied into the folder), else its modification time. This
+    makes "recently added" meaningful even when many books are first scanned
+    at once.
+    """
+    stat = path.stat()
+    seconds = getattr(stat, "st_birthtime", None) or stat.st_mtime
+    return datetime.fromtimestamp(seconds, timezone.utc).isoformat()
 
 
 def _extract_identifier(raw: str | None, epub_path: Path) -> str:
@@ -352,14 +366,14 @@ def _upsert_book(book: Book) -> tuple[bool, bool]:
                 # Same book at a new path — keep id, date_added, read_status
                 conn.execute(
                     """UPDATE books SET
-                           file_path = ?, title = ?, author = ?, publisher = ?,
+                           file_path = ?, title = ?, author = ?, author_sort = ?, publisher = ?,
                            language = ?, description = ?, cover_path = ?,
                            file_size = ?, file_mtime = ?
                        WHERE id = ?""",
                     (
-                        book.file_path, book.title, book.author, book.publisher,
-                        book.language, book.description, book.cover_path,
-                        book.file_size, book.file_mtime, book.id,
+                        book.file_path, book.title, book.author, book.author_sort,
+                        book.publisher, book.language, book.description,
+                        book.cover_path, book.file_size, book.file_mtime, book.id,
                     ),
                 )
                 return False, True
@@ -373,12 +387,12 @@ def _upsert_book(book: Book) -> tuple[bool, bool]:
 
             conn.execute(
                 """INSERT INTO books
-                       (id, title, author, publisher, language, description,
-                        file_path, cover_path, file_size, file_mtime,
+                       (id, title, author, author_sort, publisher, language,
+                        description, file_path, cover_path, file_size, file_mtime,
                         date_added, read_status)
-                   VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)""",
+                   VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)""",
                 (
-                    book.id, book.title, book.author, book.publisher,
+                    book.id, book.title, book.author, book.author_sort, book.publisher,
                     book.language, book.description, book.file_path,
                     book.cover_path, book.file_size, book.file_mtime,
                     book.date_added, book.read_status,
@@ -389,11 +403,11 @@ def _upsert_book(book: Book) -> tuple[bool, bool]:
         # Update mutable metadata fields; preserve id, date_added, read_status
         conn.execute(
             """UPDATE books SET
-                   title = ?, author = ?, publisher = ?, language = ?,
+                   title = ?, author = ?, author_sort = ?, publisher = ?, language = ?,
                    description = ?, cover_path = ?, file_size = ?, file_mtime = ?
                WHERE file_path = ?""",
             (
-                book.title, book.author, book.publisher, book.language,
+                book.title, book.author, book.author_sort, book.publisher, book.language,
                 book.description, book.cover_path, book.file_size,
                 book.file_mtime, book.file_path,
             ),

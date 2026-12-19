@@ -315,5 +315,33 @@ class TestEditorAndScannerAgree(_TmpCase):
         self.assertColor(self._thumbnail_color(path), RED)
 
 
+class TestAuthorSortKey(unittest.TestCase):
+
+    def test_surname_first(self):
+        from opf import author_sort_key
+        self.assertEqual(author_sort_key("Frank Herbert"), "Herbert, Frank")
+        self.assertEqual(author_sort_key("J. R. R. Tolkien"), "Tolkien, J. R. R.")
+
+    def test_particles_stay_with_the_surname(self):
+        from opf import author_sort_key
+        self.assertEqual(author_sort_key("Ursula K. Le Guin"), "Le Guin, Ursula K.")
+        self.assertEqual(author_sort_key("Ludwig van Beethoven"), "van Beethoven, Ludwig")
+        self.assertEqual(author_sort_key("Le Corbusier"), "Corbusier, Le")
+
+    def test_names_left_alone(self):
+        from opf import author_sort_key
+        self.assertEqual(author_sort_key("Herbert, Frank"), "Herbert, Frank")
+        self.assertEqual(author_sort_key("Voltaire"), "Voltaire")
+        self.assertIsNone(author_sort_key(None))
+        self.assertIsNone(author_sort_key("  "))
+
+    def test_suffix_and_co_authors(self):
+        from opf import author_sort_key
+        self.assertEqual(author_sort_key("Kurt Vonnegut Jr."), "Vonnegut, Kurt Jr.")
+        self.assertEqual(author_sort_key("Terry Pratchett & Neil Gaiman"), "Pratchett, Terry")
+        self.assertEqual(author_sort_key("Sandra Anderson"), "Anderson, Sandra")
+
+
+
 if __name__ == "__main__":
     unittest.main()

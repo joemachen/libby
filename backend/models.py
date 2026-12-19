@@ -17,6 +17,7 @@ class Book:
     date_added: str                 # ISO 8601 timestamp
 
     author: Optional[str] = None
+    author_sort: Optional[str] = None  # "Herbert, Frank" — used for sorting only
     publisher: Optional[str] = None
     language: Optional[str] = None
     description: Optional[str] = None
@@ -31,6 +32,7 @@ class Book:
             "id": self.id,
             "title": self.title,
             "author": self.author,
+            "author_sort": self.author_sort,
             "publisher": self.publisher,
             "language": self.language,
             "description": self.description,
@@ -51,6 +53,7 @@ class Book:
             file_path=data["file_path"],
             date_added=data["date_added"],
             author=data.get("author"),
+            author_sort=data.get("author_sort"),
             publisher=data.get("publisher"),
             language=data.get("language"),
             description=data.get("description"),

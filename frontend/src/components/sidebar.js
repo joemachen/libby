@@ -70,7 +70,7 @@ export const Sidebar = {
             const countBadge = count != null
                 ? `<span class="author-count">${count}</span>`
                 : "";
-            return `<li class="author-item ${active}"
+            return `<li class="author-item ${active}" tabindex="0" role="button"
                         data-author="${_esc(name)}"
                         title="${_esc(name)}">
                       <span class="author-name-text">${_esc(name)}</span>
@@ -81,7 +81,7 @@ export const Sidebar = {
         const statusItems = STATUS_OPTIONS.map(o => {
             const active = this._activeStatus === o.value ? "active" : "";
             const dataVal = o.value ?? "";
-            return `<li class="status-filter-item ${active}" data-status="${_esc(dataVal)}">${_esc(o.label)}</li>`;
+            return `<li class="status-filter-item ${active}" tabindex="0" role="button" data-status="${_esc(dataVal)}">${_esc(o.label)}</li>`;
         }).join("");
 
         this.el.innerHTML = `
@@ -89,15 +89,24 @@ export const Sidebar = {
 <ul class="author-list status-filter-list">
   ${statusItems}
 </ul>
-<p class="sidebar-section-title" style="margin-top:var(--space-4)">Authors</p>
+<p class="sidebar-section-title sidebar-section-title--spaced">Authors</p>
 <ul class="author-list">
-  <li class="author-item ${this._activeAuthor === null ? "active" : ""}"
+  <li class="author-item ${this._activeAuthor === null ? "active" : ""}" tabindex="0" role="button"
       data-author="">All authors</li>
   ${items}
 </ul>`;
     },
 
     _bindEvents() {
+        // Enter / Space on a focused filter acts like a click
+        this.el.addEventListener("keydown", e => {
+            if (e.key !== "Enter" && e.key !== " ") return;
+            const item = e.target.closest(".status-filter-item, .author-item");
+            if (!item) return;
+            e.preventDefault();
+            item.click();
+        });
+
         this.el.addEventListener("click", e => {
             const statusItem = e.target.closest(".status-filter-item");
             if (statusItem) {

@@ -6,6 +6,7 @@
  */
 
 import { editBook, stripWatermark } from "../api.js";
+import { confirmDialog } from "./confirmDialog.js";
 
 let _dialog = null;
 let _currentId = null;
@@ -115,7 +116,12 @@ async function _strip(d) {
     const status = d.querySelector("#edit-strip-status");
     const errEl  = d.querySelector("#edit-error");
 
-    if (!confirm("Remove OceanofPDF watermark blocks from this book?\n\nA .bak backup is saved next to the EPUB.")) return;
+    const ok = await confirmDialog({
+        title: "Remove OceanofPDF watermark blocks?",
+        message: "The EPUB file is rewritten. The original is kept next to it as a .bak file.",
+        confirmLabel: "Remove watermark",
+    });
+    if (!ok) return;
 
     btn.disabled = true;
     errEl.hidden = true;

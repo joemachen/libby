@@ -66,6 +66,11 @@ export const DevicePanel = {
         }
     },
 
+    /** @returns {boolean} whether an e-reader is connected right now */
+    isConnected() {
+        return this._device !== null;
+    },
+
     // ── Private ──────────────────────────────────────────────────────────────
 
     async _poll() {
