@@ -9,7 +9,8 @@ and copying books to an e-reader (Kobo, PocketBook, Tolino, ONYX Boox).
 No cloud sync, no DRM handling, no format conversion.
 
 Delivered as a single `Libby.exe` (PyInstaller one-file, console-less).  
-In dev mode it's a plain Flask server at `http://127.0.0.1:5000`.
+In dev mode it's a plain Flask server at `http://127.0.0.1:5000`
+(`launcher.py` falls back to another free port if 5000 is taken).
 
 ## Current version: 0.3.12
 
@@ -95,14 +96,15 @@ kobo-library/
 │   ├── test_opf.py
 │   └── test_scanner.py
 ├── .github/workflows/
-│   ├── ci.yml            ubuntu-latest, pytest on every push to main
+│   ├── ci.yml            ubuntu-latest, pytest on push to main + PRs into main
 │   └── release.yml       windows-latest, pytest + pyinstaller on version tags
 ├── assets/               icon.png + icon.ico (committed)
 ├── data/                 DB and covers (gitignored)
 ├── docs/api.md           Endpoint reference
 ├── launcher.py           Entry point (dev + frozen exe)
 ├── libby.spec            PyInstaller spec
-├── requirements.txt
+├── requirements.txt      Runtime deps (what the exe ships)
+├── requirements-dev.txt  + pytest and test-fixture deps
 ├── VERSION               Plain semver file — must match git tag on release
 ├── run.bat / run.sh
 └── .env                  (copy from .env.example, never commit)
@@ -125,20 +127,31 @@ The `Device` dataclass uses `device_type: str = "unknown"` (not `is_kobo: bool`)
 
 ## API routes (all under /api/)
 
+Full request/response shapes are in `docs/api.md` — update it with any route change.
+
 | Method | Route | Description |
 |---|---|---|
-| GET | `/api/books` | Paginated library list |
-| POST | `/api/books/scan` | Trigger EPUB scan |
-| POST | `/api/books/<id>/read` | Cycle read status |
+| GET | `/api/health` | Liveness; `"app": "libby"` identifies the server to the launcher |
+| GET | `/api/books` | Paginated library list (search, author, status, sort) |
+| GET | `/api/authors` | Authors with book counts |
+| POST | `/api/scan` | Scan the library folder (`?force=1` re-reads every file) |
+| PATCH | `/api/books/<id>/status` | Set read status |
 | POST | `/api/books/<id>/edit` | Edit metadata (multipart) |
+| POST | `/api/books/<id>/strip-watermark` | Strip OceanofPDF blocks from one book |
+| POST | `/api/books/strip-watermark/bulk` | Strip OceanofPDF blocks from many |
 | GET | `/api/device/status` | Device connection status |
+| GET | `/api/device/books` | List EPUBs on device |
 | POST | `/api/device/send` | Send one book |
 | POST | `/api/device/send/bulk` | Send multiple books |
-| POST | `/api/device/eject` | Safely eject device |
-| GET | `/api/device/books` | List EPUBs on device |
 | DELETE | `/api/device/books/<filename>` | Remove one book from device |
-| POST | `/api/books/<id>/strip-watermark` | Strip OceanofPDF block from one book |
-| POST | `/api/books/strip-watermark/bulk` | Strip OceanofPDF blocks from many |
+| POST | `/api/device/eject` | Safely eject device |
+| GET | `/api/settings` | Read settings |
+| POST | `/api/settings` | Update `library_path` / `device_books_folder` |
+| GET | `/api/settings/browse` | Native folder picker |
+
+Every request passes the guard in `security.py` (loopback `Host`; same-origin
+for writes). JSON bodies must be sent as `application/json` — never read a body
+with `get_json(force=True)`.
 
 ## API envelope
 
@@ -160,13 +173,21 @@ Dev mode:
   daemon thread → _open_browser()
 ```
 
-- `console=False` in spec → stdout/stderr redirected to `libby.log` next to exe
+- Port: `PORT` (default 5000) is preferred; `_pick_port` falls back to a free
+  one. The port in use is written to `<DATA_PATH>/libby.port`.
+- Single instance (frozen): a second launch finds the running Libby (via
+  `/api/health` on the preferred port or the port file), opens a window onto
+  it and exits.
+- The window/browser opens once `/api/health` answers, not after a fixed delay.
+
+- `console=False` in spec → stdout/stderr appended to `libby.log` next to exe
 - `DATA_PATH` env var controls where DB + covers go (defaults to `<exe dir>/data`)
 - Icon loaded from `sys._MEIPASS/assets/icon.png` in frozen, `./assets/icon.png` in dev
 
 ## CI / Release workflow
 
-- **CI** (`ci.yml`): runs pytest on ubuntu-latest on every push to main
+- **CI** (`ci.yml`): runs pytest on ubuntu-latest on pushes to main and on pull
+  requests that target main (a PR stacked on another branch gets no CI run)
 - **Release** (`release.yml`): triggered by a `v*` tag
   1. Runs pytest
   2. Verifies `git tag == v$(cat VERSION)` — they must match
@@ -209,6 +230,16 @@ git tag v0.4.0 && git push origin v0.4.0
 12. **No ebooklib at runtime.** It loads every chapter into memory and mistypes
     EPUB 3 covers. Runtime code reads EPUBs through `opf.py`; ebooklib exists
     only in `requirements-dev.txt` to build test fixtures.
+
+## Frontend conventions
+
+- Confirmations use `confirmDialog()` — never `window.confirm()` / `alert()`.
+- A component that needs a toast or a scan dispatches a `toast` /
+  `scan-requested` event on `document`; `app.js` owns both.
+- Anything clickable is a real `<button>` or has `tabindex="0"` and responds
+  to Enter/Space. Hover-only actions need a non-hover route (the detail view).
+- Text from an EPUB (title, author, description) is untrusted: escape it with
+  `esc()`, never insert it as HTML.
 
 ## Python conventions
 
