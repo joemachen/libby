@@ -21,7 +21,7 @@ jobs:
           cache: pip
 
       - name: Install dependencies
-        run: pip install -r requirements.txt pyinstaller pytest
+        run: pip install -r requirements-dev.txt pyinstaller
 
       - name: Run tests before building
         run: python -m pytest tests/ -v

@@ -18,7 +18,9 @@ Explicitly excluded (no native EPUB / non-mass-storage):
 """
 
 import shutil
+import subprocess
 import sys
+import time
 from pathlib import Path
 
 import psutil
@@ -61,6 +63,10 @@ DEVICE_PROFILES: dict[str, dict] = {
 }
 
 
+# How long to wait for the drive to disappear after asking Windows to eject it.
+EJECT_TIMEOUT_S = 6.0
+
+
 # ---------------------------------------------------------------------------
 # Public API
 # ---------------------------------------------------------------------------
@@ -71,17 +77,24 @@ def find_device() -> Device | None:
     Scan all mounted partitions for a supported e-reader device.
 
     Tries each profile in DEVICE_PROFILES order; the first mount that
-    contains one of the profile's marker directories wins.
+    contains one of the profile's marker directories wins. On Windows only
+    removable drives are considered (see _is_candidate_drive).
     Returns a populated Device or None if no device is found.
     """
     for part in psutil.disk_partitions(all=False):
-        mount = Path(part.mountpoint)
-        if not mount.exists():
+        if not _is_candidate_drive(part.opts or ""):
             continue
-
-        for device_type, profile in DEVICE_PROFILES.items():
-            if any((mount / m).exists() for m in profile["markers"]):
-                return _build_device(mount, part, device_type, profile)
+        mount = Path(part.mountpoint)
+        try:
+            if not mount.exists():
+                continue
+            for device_type, profile in DEVICE_PROFILES.items():
+                if any((mount / m).exists() for m in profile["markers"]):
+                    return _build_device(mount, part, device_type, profile)
+        except OSError:
+            # The drive vanished mid-check (Windows raises "device does not
+            # exist" while an eject is in progress) — treat it as not there.
+            continue
 
     return None
 
@@ -102,9 +115,14 @@ def eject_device() -> None:
     On Windows uses the Shell COM 'Eject' verb — equivalent to right-click
     → Eject in File Explorer. Works for any USB device, not just Kobo.
 
+    The verb reports success even when Windows refuses (e.g. a file on the
+    device is open), so afterwards this waits for the drive to actually
+    disappear and raises if it is still mounted.
+
     Raises:
       RuntimeError – no device connected
-      OSError      – not Windows, or eject command failed
+      OSError      – not Windows, eject command failed, or the drive is still
+                     mounted after EJECT_TIMEOUT_S
     """
     device = find_device()
     if device is None:
@@ -112,8 +130,6 @@ def eject_device() -> None:
 
     if sys.platform != "win32":
         raise OSError("Safe eject is only supported on Windows")
-
-    import subprocess
 
     drive = device.mount_point.rstrip("\\/")
     script = (
@@ -124,9 +140,17 @@ def eject_device() -> None:
         ["powershell", "-NoProfile", "-Command", script],
         capture_output=True,
         text=True,
+        # No console window flash when running as the windowless exe
+        creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0),
     )
     if result.returncode != 0:
         raise OSError(f"Eject failed: {result.stderr.strip() or 'unknown error'}")
+
+    if not _wait_until_unmounted(Path(device.mount_point), EJECT_TIMEOUT_S):
+        raise OSError(
+            "Windows did not eject the device — it may still be in use. "
+            "Close anything using it and try again."
+        )
 
 
 def list_device_books() -> list[dict]:
@@ -199,12 +223,18 @@ def list_device_books() -> list[dict]:
 def delete_device_book(filename: str) -> None:
     """Remove a single EPUB from the connected device by bare filename.
 
-    Uses the same rglob + system_dirs filtering as list_device_books() to
-    locate the file safely without accepting arbitrary paths from the caller.
+    Uses the same "*.epub" walk + system_dirs filtering as list_device_books()
+    and compares names literally, so the caller can only ever delete an EPUB
+    that the shelf listing shows. The filename is never used as a glob pattern
+    (names like "Dune [Dune 1].epub" contain glob syntax) or as a path.
     Raises:
+      ValueError        – filename is not a bare .epub filename
       RuntimeError      – no device connected
       FileNotFoundError – filename not found on device
     """
+    if Path(filename).name != filename or not filename.lower().endswith(".epub"):
+        raise ValueError(f"Not an EPUB filename: {filename!r}")
+
     device = find_device()
     if device is None:
         raise RuntimeError("No e-reader device is currently connected")
@@ -214,8 +244,8 @@ def delete_device_book(filename: str) -> None:
     system_dirs: set[str] = profile.get("system_dirs", set())
 
     matches = [
-        p for p in mount.rglob(filename)
-        if not system_dirs.intersection(p.parts)
+        p for p in mount.rglob("*.epub")
+        if p.name == filename and not system_dirs.intersection(p.parts)
     ]
     if not matches:
         raise FileNotFoundError(f"{filename!r} not found on device")
@@ -268,6 +298,33 @@ def send_book(book_path: Path) -> dict:
 # ---------------------------------------------------------------------------
 # Helpers
 # ---------------------------------------------------------------------------
+
+
+def _wait_until_unmounted(mount: Path, timeout: float) -> bool:
+    """Poll until mount no longer exists; return False if it outlives timeout."""
+    deadline = time.monotonic() + timeout
+    while True:
+        try:
+            if not mount.exists():
+                return True
+        except OSError:
+            return True  # "device does not exist" — it's gone
+        if time.monotonic() >= deadline:
+            return False
+        time.sleep(0.25)
+
+
+def _is_candidate_drive(opts: str, platform: str = sys.platform) -> bool:
+    """Return True if a partition with these psutil mount opts may be an e-reader.
+
+    On Windows psutil reports the drive type in opts ("rw,removable",
+    "rw,fixed", …) and only removable drives qualify, unless
+    DEVICE_ALLOW_FIXED_DRIVES is set. Other platforms don't expose the drive
+    type this way, so every partition is a candidate there.
+    """
+    if platform != "win32" or config.DEVICE_ALLOW_FIXED_DRIVES:
+        return True
+    return "removable" in opts.split(",")
 
 
 def _build_device(mount: Path, partition, device_type: str, profile: dict) -> Device:

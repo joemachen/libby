@@ -39,6 +39,12 @@ DATA_PATH: Path = _resolve_path(
 # Falls back to the old KOBO_BOOKS_FOLDER env var so existing .env files keep working.
 DEVICE_BOOKS_FOLDER: str = os.getenv("DEVICE_BOOKS_FOLDER") or os.getenv("KOBO_BOOKS_FOLDER", "")
 
+# Device detection only considers removable drives on Windows, so an internal
+# drive that happens to contain a .kobo/ or Android/ folder (e.g. a device
+# backup) is never treated as an e-reader. Set to true if your device mounts
+# as a fixed disk.
+DEVICE_ALLOW_FIXED_DRIVES: bool = os.getenv("DEVICE_ALLOW_FIXED_DRIVES", "false").lower() == "true"
+
 PORT: int = int(os.getenv("PORT", "5000"))
 DEBUG: bool = os.getenv("DEBUG", "false").lower() == "true"
 

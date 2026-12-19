@@ -1,0 +1,5 @@
+# Development / CI only — not bundled into Libby.exe
+-r requirements.txt
+pytest==9.0.3
+# Used only by the test suite, to build fixture EPUBs
+ebooklib==0.18

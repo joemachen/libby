@@ -158,9 +158,10 @@ async function handleScan() {
 
     try {
         const result = await scanLibrary();
-        const { added, updated, errors, scanned } = result;
+        const { added, updated, removed, errors, scanned } = result;
         const msg = `Scan complete — ${scanned} found, ${added} added, ${updated} updated` +
-                    (errors ? `, ${errors} errors` : ".");
+                    (removed ? `, ${removed} removed` : "") +
+                    (errors ? `, ${errors} errors` : "") + ".";
         toast(msg, added + updated > 0 ? "success" : "info");
         state.page = 1;
         await loadBooks();
