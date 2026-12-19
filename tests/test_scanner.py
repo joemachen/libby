@@ -213,8 +213,8 @@ class TestProcessEpub(unittest.TestCase):
         self.assertGreater(book.file_size, 0)
 
 
-class TestScanLibrary(unittest.TestCase):
-    """Integration tests for scan_library()."""
+class TestScanLibraryBase(unittest.TestCase):
+    """Shared fixture: isolated data dir, DB and empty library folder."""
 
     def setUp(self):
         self.tmp = tempfile.TemporaryDirectory()
@@ -233,6 +233,10 @@ class TestScanLibrary(unittest.TestCase):
         import config as cfg
         cfg.DATA_PATH, cfg.DB_PATH, cfg.COVERS_PATH, cfg.LIBRARY_PATH = self._orig
         self.tmp.cleanup()
+
+
+class TestScanLibrary(TestScanLibraryBase):
+    """Integration tests for scan_library()."""
 
     def test_raises_for_missing_library_path(self):
         """scan_library() raises FileNotFoundError for a non-existent path."""
@@ -350,6 +354,93 @@ class TestScanLibrary(unittest.TestCase):
         if cover_path_url:
             cover_file = cfg.COVERS_PATH / Path(cover_path_url).name
             self.assertFalse(cover_file.exists(), "Orphaned cover file should be deleted")
+
+
+class TestScanKeepsUserData(TestScanLibraryBase):
+    """Renames, duplicates and pruning must not lose books or read status."""
+
+    def _only_book(self) -> dict:
+        from database import get_books
+        result = get_books()
+        self.assertEqual(result["total"], 1)
+        return result["books"][0]
+
+    def _rename_roundtrip(self, identifier: str | None) -> None:
+        import config as cfg
+        from scanner import scan_library
+        from database import update_read_status
+
+        old = cfg.LIBRARY_PATH / "old-name.epub"
+        _make_epub(old, title="Hyperion", author="Dan Simmons", identifier=identifier)
+        scan_library(cfg.LIBRARY_PATH)
+        before = self._only_book()
+        update_read_status(before["id"], "read")
+
+        new = cfg.LIBRARY_PATH / "sub" / "new-name.epub"
+        new.parent.mkdir()
+        old.rename(new)
+        counts = scan_library(cfg.LIBRARY_PATH)
+
+        self.assertEqual(counts["errors"], 0)
+        self.assertEqual(counts["removed"], 0)
+        after = self._only_book()
+        self.assertEqual(after["id"], before["id"])
+        self.assertEqual(after["read_status"], "read")
+        self.assertEqual(after["date_added"], before["date_added"])
+        self.assertEqual(after["file_path"], str(new.resolve()))
+
+    def test_renamed_file_keeps_record_and_status(self):
+        """A renamed EPUB with a UUID identifier is repointed in one scan."""
+        self._rename_roundtrip(identifier=str(uuid.uuid4()))
+
+    def test_renamed_file_with_path_derived_id_keeps_status(self):
+        """Same for an EPUB whose id came from its (old) path."""
+        self._rename_roundtrip(identifier="isbn:9780553283686")
+
+    def test_duplicate_copies_both_listed(self):
+        """Two files sharing one dc:identifier are both in the library."""
+        import shutil
+        import config as cfg
+        from scanner import scan_library
+        from database import get_books
+
+        first = cfg.LIBRARY_PATH / "a.epub"
+        _make_epub(first, title="Dune", identifier=str(uuid.uuid4()))
+        shutil.copy(first, cfg.LIBRARY_PATH / "b.epub")
+
+        counts = scan_library(cfg.LIBRARY_PATH)
+        self.assertEqual(counts["errors"], 0)
+        self.assertEqual(counts["added"], 2)
+
+        # Stable on rescan: no errors, no churn, still two distinct records
+        counts = scan_library(cfg.LIBRARY_PATH)
+        self.assertEqual((counts["errors"], counts["added"], counts["removed"]), (0, 0, 0))
+        books = get_books()["books"]
+        self.assertEqual(len({b["id"] for b in books}), 2)
+
+    def test_status_restored_after_library_emptied(self):
+        """Scanning an empty folder prunes books but their status comes back."""
+        import config as cfg
+        from scanner import scan_library
+        from database import get_books, update_read_status
+
+        book = cfg.LIBRARY_PATH / "book.epub"
+        _make_epub(book, title="Foundation", identifier=str(uuid.uuid4()))
+        scan_library(cfg.LIBRARY_PATH)
+        book_id = self._only_book()["id"]
+        update_read_status(book_id, "reading")
+
+        elsewhere = Path(self.tmp.name) / "elsewhere.epub"
+        book.rename(elsewhere)
+        counts = scan_library(cfg.LIBRARY_PATH)
+        self.assertEqual(counts["removed"], 1)
+        self.assertEqual(get_books()["total"], 0)
+
+        elsewhere.rename(book)
+        scan_library(cfg.LIBRARY_PATH)
+        restored = self._only_book()
+        self.assertEqual(restored["id"], book_id)
+        self.assertEqual(restored["read_status"], "reading")
 
 
 class TestGetBooks(unittest.TestCase):

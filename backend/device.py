@@ -71,10 +71,13 @@ def find_device() -> Device | None:
     Scan all mounted partitions for a supported e-reader device.
 
     Tries each profile in DEVICE_PROFILES order; the first mount that
-    contains one of the profile's marker directories wins.
+    contains one of the profile's marker directories wins. On Windows only
+    removable drives are considered (see _is_candidate_drive).
     Returns a populated Device or None if no device is found.
     """
     for part in psutil.disk_partitions(all=False):
+        if not _is_candidate_drive(part.opts or ""):
+            continue
         mount = Path(part.mountpoint)
         if not mount.exists():
             continue
@@ -199,12 +202,18 @@ def list_device_books() -> list[dict]:
 def delete_device_book(filename: str) -> None:
     """Remove a single EPUB from the connected device by bare filename.
 
-    Uses the same rglob + system_dirs filtering as list_device_books() to
-    locate the file safely without accepting arbitrary paths from the caller.
+    Uses the same "*.epub" walk + system_dirs filtering as list_device_books()
+    and compares names literally, so the caller can only ever delete an EPUB
+    that the shelf listing shows. The filename is never used as a glob pattern
+    (names like "Dune [Dune 1].epub" contain glob syntax) or as a path.
     Raises:
+      ValueError        – filename is not a bare .epub filename
       RuntimeError      – no device connected
       FileNotFoundError – filename not found on device
     """
+    if Path(filename).name != filename or not filename.lower().endswith(".epub"):
+        raise ValueError(f"Not an EPUB filename: {filename!r}")
+
     device = find_device()
     if device is None:
         raise RuntimeError("No e-reader device is currently connected")
@@ -214,8 +223,8 @@ def delete_device_book(filename: str) -> None:
     system_dirs: set[str] = profile.get("system_dirs", set())
 
     matches = [
-        p for p in mount.rglob(filename)
-        if not system_dirs.intersection(p.parts)
+        p for p in mount.rglob("*.epub")
+        if p.name == filename and not system_dirs.intersection(p.parts)
     ]
     if not matches:
         raise FileNotFoundError(f"{filename!r} not found on device")
@@ -268,6 +277,19 @@ def send_book(book_path: Path) -> dict:
 # ---------------------------------------------------------------------------
 # Helpers
 # ---------------------------------------------------------------------------
+
+
+def _is_candidate_drive(opts: str, platform: str = sys.platform) -> bool:
+    """Return True if a partition with these psutil mount opts may be an e-reader.
+
+    On Windows psutil reports the drive type in opts ("rw,removable",
+    "rw,fixed", …) and only removable drives qualify, unless
+    DEVICE_ALLOW_FIXED_DRIVES is set. Other platforms don't expose the drive
+    type this way, so every partition is a candidate there.
+    """
+    if platform != "win32" or config.DEVICE_ALLOW_FIXED_DRIVES:
+        return True
+    return "removable" in opts.split(",")
 
 
 def _build_device(mount: Path, partition, device_type: str, profile: dict) -> Device:

@@ -17,7 +17,7 @@ sys.path.insert(0, str(Path(__file__).parent.parent / "backend"))
 # Helpers
 # ---------------------------------------------------------------------------
 
-def _fake_partition(mountpoint: str, opts: str = "rw") -> MagicMock:
+def _fake_partition(mountpoint: str, opts: str = "rw,removable") -> MagicMock:
     """Return a mock psutil partition."""
     p = MagicMock()
     p.mountpoint = mountpoint
@@ -292,6 +292,108 @@ class TestSendBook(unittest.TestCase):
             result = send_book(src)
         self.assertIn("destination", result)
         self.assertTrue(result["destination"].endswith("test.epub"))
+
+
+# ---------------------------------------------------------------------------
+# Drive filtering — internal drives must never be treated as an e-reader
+# ---------------------------------------------------------------------------
+
+class TestCandidateDrive(unittest.TestCase):
+
+    def setUp(self):
+        import config as cfg
+        self._orig = cfg.DEVICE_ALLOW_FIXED_DRIVES
+        cfg.DEVICE_ALLOW_FIXED_DRIVES = False
+
+    def tearDown(self):
+        import config as cfg
+        cfg.DEVICE_ALLOW_FIXED_DRIVES = self._orig
+
+    def test_windows_fixed_drive_rejected(self):
+        """A fixed disk on Windows is not a candidate, even with a .kobo folder."""
+        from device import _is_candidate_drive
+        self.assertFalse(_is_candidate_drive("rw,fixed", platform="win32"))
+
+    def test_windows_removable_drive_accepted(self):
+        from device import _is_candidate_drive
+        self.assertTrue(_is_candidate_drive("rw,removable", platform="win32"))
+
+    def test_other_platforms_accept_everything(self):
+        """Non-Windows psutil opts carry no drive type, so nothing is filtered."""
+        from device import _is_candidate_drive
+        self.assertTrue(_is_candidate_drive("rw,relatime", platform="linux"))
+
+    def test_override_allows_fixed_drives(self):
+        import config as cfg
+        from device import _is_candidate_drive
+        cfg.DEVICE_ALLOW_FIXED_DRIVES = True
+        self.assertTrue(_is_candidate_drive("rw,fixed", platform="win32"))
+
+    @unittest.skipUnless(sys.platform == "win32", "drive type is only reported on Windows")
+    def test_find_device_ignores_fixed_drive_with_marker(self):
+        """find_device() skips a fixed drive that contains a .kobo directory."""
+        from device import find_device
+        with tempfile.TemporaryDirectory() as tmp:
+            (Path(tmp) / ".kobo").mkdir()
+            part = _fake_partition(tmp, opts="rw,fixed")
+            with patch("device.psutil.disk_partitions", return_value=[part]):
+                self.assertIsNone(find_device())
+
+
+# ---------------------------------------------------------------------------
+# delete_device_book — literal filename matching only
+# ---------------------------------------------------------------------------
+
+class TestDeleteDeviceBook(unittest.TestCase):
+
+    def setUp(self):
+        from models import Device
+        self.tmp = tempfile.TemporaryDirectory(ignore_cleanup_errors=True)
+        self.mount = Path(self.tmp.name)
+        self.device = Device("KOBOeReader", str(self.mount), free_space=1_000_000,
+                             total_space=32_000_000, device_type="kobo")
+
+    def tearDown(self):
+        self.tmp.cleanup()
+
+    def test_deletes_filename_containing_glob_characters(self):
+        """Brackets in a filename are matched literally, not as a glob class."""
+        from device import delete_device_book
+        target = self.mount / "Dune [Dune 1].epub"
+        decoy = self.mount / "Dune 1.epub"
+        target.write_bytes(b"x")
+        decoy.write_bytes(b"x")
+        with patch("device.find_device", return_value=self.device):
+            delete_device_book("Dune [Dune 1].epub")
+        self.assertFalse(target.exists())
+        self.assertTrue(decoy.exists())
+
+    def test_wildcard_is_rejected_and_deletes_nothing(self):
+        """A glob wildcard is not a filename: nothing on the device is touched."""
+        from device import delete_device_book
+        book = self.mount / "book.epub"
+        other = self.mount / "notes.txt"
+        book.write_bytes(b"x")
+        other.write_bytes(b"x")
+        with patch("device.find_device", return_value=self.device):
+            for bad in ("*", "*.epub/..", "sub/book.epub", "notes.txt"):
+                with self.assertRaises((ValueError, FileNotFoundError)):
+                    delete_device_book(bad)
+            with self.assertRaises(FileNotFoundError):
+                delete_device_book("*.epub")
+        self.assertTrue(book.exists())
+        self.assertTrue(other.exists())
+
+    def test_never_deletes_from_system_dirs(self):
+        """An EPUB inside the device's system directory is not deletable."""
+        from device import delete_device_book
+        (self.mount / ".kobo").mkdir()
+        hidden = self.mount / ".kobo" / "internal.epub"
+        hidden.write_bytes(b"x")
+        with patch("device.find_device", return_value=self.device):
+            with self.assertRaises(FileNotFoundError):
+                delete_device_book("internal.epub")
+        self.assertTrue(hidden.exists())
 
 
 if __name__ == "__main__":

@@ -10,6 +10,7 @@ ebooklib's whole-book `write_epub` (which truncates the target before a fragile
 re-serialization that can fail on real-world EPUBs).
 """
 
+import html
 import io
 import os
 import re
@@ -32,6 +33,10 @@ _CONTAINER_NS = "urn:oasis:names:tc:opendocument:xmlns:container"
 # crossing into any nested block of the same type (the negative lookahead keeps
 # the match isolated to the single watermark block, so surrounding content is
 # left byte-for-byte untouched). DOTALL lets the block span multiple lines.
+#
+# A match is only a *candidate*: a chapter wrapped in one <div> with the
+# watermark in a <p> inside it also matches the div pattern, so every candidate
+# must additionally pass _is_watermark_only() before it is removed.
 _OCEAN_DIV_RE = re.compile(
     r"<div\b(?:(?!</?div\b).)*?oceanofpdf\.com(?:(?!</?div\b).)*?</div\s*>",
     re.IGNORECASE | re.DOTALL,
@@ -40,6 +45,41 @@ _OCEAN_P_RE = re.compile(
     r"<p\b(?:(?!</?p\b).)*?oceanofpdf\.com(?:(?!</?p\b).)*?</p\s*>",
     re.IGNORECASE | re.DOTALL,
 )
+
+_TAG_RE = re.compile(r"<[^>]+>")
+_OCEAN_TEXT_RE = re.compile(r"(?:https?://)?(?:www\.)?oceanofpdf\.com/?", re.IGNORECASE)
+
+# A genuine watermark block holds nothing but the site reference and maybe a
+# few words ("Downloaded from ..."). Anything with more visible text than this
+# is real book content that merely contains the watermark, and is left alone.
+_MAX_WATERMARK_RESIDUE = 40
+
+
+def _is_watermark_only(block: str) -> bool:
+    """Return True if an HTML block's visible text is essentially just the watermark."""
+    text = html.unescape(_TAG_RE.sub("", block))
+    text = _OCEAN_TEXT_RE.sub("", text)
+    residue = re.sub(r"[\W_]+", "", text)
+    return len(residue) <= _MAX_WATERMARK_RESIDUE
+
+
+def _strip_watermark_blocks(text: str) -> "tuple[str, int]":
+    """Remove watermark-only <div>/<p> blocks from text; return (new_text, removed)."""
+    removed = 0
+
+    def _drop(match: "re.Match[str]") -> str:
+        nonlocal removed
+        if not _is_watermark_only(match.group(0)):
+            return match.group(0)
+        removed += 1
+        return ""
+
+    # Divs first so a wrapper div that holds only the watermark goes as a unit;
+    # a div holding real content is kept and its watermark <p> is caught next.
+    text = _OCEAN_DIV_RE.sub(_drop, text)
+    text = _OCEAN_P_RE.sub(_drop, text)
+    return text, removed
+
 
 # transform(name, data) -> (new_data, changed)
 Transform = Callable[[str, bytes], "tuple[bytes, bool]"]
@@ -55,7 +95,8 @@ def _rewrite_epub(book_path: Path, transform: Transform) -> int:
 
     `transform(name, data)` is called for every entry and must return
     `(possibly_modified_bytes, changed_flag)`. The new archive is written to a
-    sibling temp file; only if it completes is a `.bak` copy made and the temp
+    sibling temp file; only if it completes is a `.bak` copy made (unless one
+    already exists — the first backup is kept forever) and the temp
     `os.replace`d over the original (atomic on the same volume). On any error the
     temp file is removed and the original is left untouched.
 
@@ -104,7 +145,12 @@ def _rewrite_epub(book_path: Path, transform: Transform) -> int:
                     zout.writestr(info, data, compress_type=zipfile.ZIP_DEFLATED)
 
         # Success: back up the original, then atomically swap in the new file.
-        shutil.copy2(book_path, book_path.with_name(book_path.name + ".bak"))
+        # An existing .bak is never overwritten — it is the pristine original
+        # from before Libby's first edit, and a later edit must not replace it
+        # with an already-modified copy.
+        bak_path = book_path.with_name(book_path.name + ".bak")
+        if not bak_path.exists():
+            shutil.copy2(book_path, bak_path)
         os.replace(tmp_path, book_path)
     except Exception:
         # Never leave a partial temp file behind, and never touch the original.
@@ -134,8 +180,9 @@ def _opf_path(book_path: Path) -> str:
 def strip_oceanofpdf(book_path: Path) -> int:
     """Remove OceanofPDF watermark blocks from every (X)HTML content document.
 
-    Targets <div>/<p> blocks containing an 'oceanofpdf.com' reference (the
-    advertisement OceanofPDF injects into each chapter). All other entries —
+    Targets <div>/<p> blocks whose visible text is essentially only an
+    'oceanofpdf.com' reference (the advertisement OceanofPDF injects into each
+    chapter). A block that also holds real content is never removed. All other entries —
     images, CSS, OPF, fonts — are preserved byte-for-byte. Writes a `.bak`
     backup and replaces the file atomically. Returns the total blocks removed.
     """
@@ -146,9 +193,7 @@ def strip_oceanofpdf(book_path: Path) -> int:
         if not name.lower().endswith((".xhtml", ".html", ".htm")):
             return data, False
         text = data.decode("utf-8", errors="surrogateescape")
-        text, n_div = _OCEAN_DIV_RE.subn("", text)
-        text, n_p = _OCEAN_P_RE.subn("", text)
-        removed = n_div + n_p
+        text, removed = _strip_watermark_blocks(text)
         if not removed:
             return data, False
         total += removed

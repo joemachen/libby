@@ -190,7 +190,8 @@ git tag v0.4.0 && git push origin v0.4.0
     ebooklib's `write_epub` (it truncates the target then can fail on
     real-world EPUBs, destroying the file). Instead, edit entries via
     `_rewrite_epub`: transform only the entries that change, write a sibling
-    `.tmp`, back up to `.bak`, then `os.replace`. `mimetype` stays first and
+    `.tmp`, back up to `.bak` (only if no `.bak` exists yet — the first backup
+    is the pristine original and is never overwritten), then `os.replace`. `mimetype` stays first and
     stored. Never reintroduce whole-book `write_epub`.
 
 ## Python conventions
@@ -203,6 +204,6 @@ git tag v0.4.0 && git push origin v0.4.0
 
 ```bat
 run.bat                   # Windows: set up venv, install deps, start server
-python -m pytest tests/   # Run all 69 tests
+python -m pytest tests/   # Run all 85 tests
 python launcher.py        # Dev mode (console + Ctrl-C)
 ```

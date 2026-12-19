@@ -307,6 +307,110 @@ class TestStripOceanofpdf(unittest.TestCase):
                 self.assertEqual(data, after[name], f"entry {name} changed unexpectedly")
 
 
+class TestStripKeepsRealContent(unittest.TestCase):
+    """A block that merely *contains* the watermark must not be removed whole."""
+
+    _WATERMARK_P = '<p><a href="https://oceanofpdf.com"><i>OceanofPDF.com</i></a></p>'
+
+    def _make(self, path: Path, body: str) -> Path:
+        """Write a minimal EPUB (raw ZIP) whose single chapter has the given body."""
+        import zipfile
+
+        container = (
+            '<?xml version="1.0"?><container version="1.0" '
+            'xmlns="urn:oasis:names:tc:opendocument:xmlns:container"><rootfiles>'
+            '<rootfile full-path="content.opf" media-type="application/oebps-package+xml"/>'
+            '</rootfiles></container>'
+        )
+        opf = (
+            '<?xml version="1.0" encoding="utf-8"?>'
+            '<package xmlns="http://www.idpf.org/2007/opf" version="3.0" unique-identifier="id">'
+            '<metadata xmlns:dc="http://purl.org/dc/elements/1.1/">'
+            f'<dc:identifier id="id">{uuid.uuid4()}</dc:identifier><dc:title>T</dc:title>'
+            '</metadata><manifest>'
+            '<item id="c1" href="c1.xhtml" media-type="application/xhtml+xml"/>'
+            '</manifest><spine><itemref idref="c1"/></spine></package>'
+        )
+        chapter = (
+            '<html xmlns="http://www.w3.org/1999/xhtml"><head><title>c</title></head>'
+            f'<body>{body}</body></html>'
+        )
+        with zipfile.ZipFile(path, "w") as z:
+            z.writestr("mimetype", "application/epub+zip", compress_type=zipfile.ZIP_STORED)
+            z.writestr("META-INF/container.xml", container)
+            z.writestr("content.opf", opf)
+            z.writestr("c1.xhtml", chapter)
+        return path
+
+    def _chapter(self, path: Path) -> str:
+        import zipfile
+        with zipfile.ZipFile(path) as z:
+            return z.read("c1.xhtml").decode("utf-8")
+
+    def test_chapter_wrapper_div_survives(self):
+        """Watermark <p> inside a chapter-wide <div>: only the <p> is removed."""
+        from editor import strip_oceanofpdf
+
+        with tempfile.TemporaryDirectory() as tmp:
+            body = (
+                '<div class="chapter"><h1>Chapter One</h1>'
+                '<p>Real paragraph one.</p><p>Real paragraph two.</p>'
+                f'{self._WATERMARK_P}</div>'
+            )
+            path = self._make(Path(tmp) / "book.epub", body)
+            self.assertEqual(strip_oceanofpdf(path), 1)
+
+            after = self._chapter(path)
+            self.assertNotIn("oceanofpdf", after.lower())
+            self.assertIn('<div class="chapter"><h1>Chapter One</h1>', after)
+            self.assertIn("Real paragraph one.", after)
+            self.assertIn("Real paragraph two.", after)
+
+    def test_paragraph_mentioning_site_in_prose_survives(self):
+        """A real paragraph that links to the site is content, not a watermark."""
+        from editor import strip_oceanofpdf
+
+        with tempfile.TemporaryDirectory() as tmp:
+            prose = (
+                '<p>She had found the file on a site called '
+                '<a href="https://oceanofpdf.com">oceanofpdf.com</a> years ago, '
+                'long before any of this had started to matter to her.</p>'
+            )
+            path = self._make(Path(tmp) / "book.epub", prose)
+            original = path.read_bytes()
+
+            self.assertEqual(strip_oceanofpdf(path), 0)
+            self.assertEqual(path.read_bytes(), original)
+
+    def test_watermark_only_div_removed_as_unit(self):
+        """A wrapper <div> holding nothing but the watermark leaves no empty shell."""
+        from editor import strip_oceanofpdf
+
+        with tempfile.TemporaryDirectory() as tmp:
+            body = f'<p>Keep me.</p><div style="text-align: center;">{self._WATERMARK_P}</div>'
+            path = self._make(Path(tmp) / "book.epub", body)
+            self.assertEqual(strip_oceanofpdf(path), 1)
+            self.assertIn("<body><p>Keep me.</p></body>", self._chapter(path))
+
+
+class TestBackupPreservesOriginal(unittest.TestCase):
+    """The .bak must stay the pre-Libby original across any number of edits."""
+
+    def test_second_edit_does_not_overwrite_backup(self):
+        from editor import write_metadata
+
+        with tempfile.TemporaryDirectory() as tmp:
+            epub_path = _make_epub(Path(tmp) / "book.epub", title="Original")
+            original = epub_path.read_bytes()
+            bak = Path(str(epub_path) + ".bak")
+
+            write_metadata(epub_path, title="First Edit", author=None)
+            write_metadata(epub_path, title="Second Edit", author="Someone Else")
+
+            self.assertEqual(bak.read_bytes(), original)
+            self.assertNotEqual(epub_path.read_bytes(), original)
+
+
 class TestAtomicSafety(unittest.TestCase):
     """The original file must never be destroyed when a write fails."""
 

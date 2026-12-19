@@ -195,6 +195,8 @@ def _register_api_routes(app: Flask) -> None:
         try:
             device_delete_book(filename)
             return jsonify({"status": "ok"})
+        except ValueError as exc:
+            return jsonify({"status": "error", "message": str(exc), "code": 400}), 400
         except FileNotFoundError as exc:
             return jsonify({"status": "error", "message": str(exc), "code": 404}), 404
         except RuntimeError as exc:

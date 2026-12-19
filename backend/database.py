@@ -12,7 +12,7 @@ from typing import Generator
 import config
 
 # Increment this when adding a new migration step below.
-CURRENT_SCHEMA_VERSION = 1
+CURRENT_SCHEMA_VERSION = 2
 
 
 @contextmanager
@@ -104,8 +104,7 @@ def _run_migrations(conn: sqlite3.Connection) -> None:
     """
     migrations: list[tuple[int, callable]] = [
         # (target_version, migration_function)
-        # Example for future migrations:
-        # (2, _migrate_v2),
+        (2, _migrate_v2),
     ]
 
     current = _get_schema_version(conn)
@@ -119,6 +118,22 @@ def _run_migrations(conn: sqlite3.Connection) -> None:
     # Ensure version reflects the base schema if no migrations have run
     if current == 0:
         _set_schema_version(conn, CURRENT_SCHEMA_VERSION)
+
+
+def _migrate_v2(conn: sqlite3.Connection) -> None:
+    """Add archived_status: read statuses of books pruned from the library.
+
+    Read status is the only user data that lives solely in the DB. When a scan
+    prunes a book (file deleted, or the library pointed at the wrong folder),
+    its status is parked here and restored if the book ever comes back.
+    """
+    conn.execute(
+        """CREATE TABLE IF NOT EXISTS archived_status (
+               id          TEXT PRIMARY KEY,
+               read_status TEXT NOT NULL,
+               archived_at TEXT NOT NULL
+           )"""
+    )
 
 
 def row_to_dict(row: sqlite3.Row) -> dict:
