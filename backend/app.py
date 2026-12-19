@@ -20,6 +20,7 @@ from device import (
     delete_device_book as device_delete_book,
 )
 from editor import write_metadata, replace_cover, strip_oceanofpdf
+from security import is_trusted_request
 
 # ---------------------------------------------------------------------------
 # Paths
@@ -54,10 +55,29 @@ def create_app() -> Flask:
         config.LIBRARY_PATH = Path(saved_path)
 
     # Register route blueprints / modules
+    _register_request_guard(app)
     _register_api_routes(app)
     _register_static_routes(app)
 
     return app
+
+
+# ---------------------------------------------------------------------------
+# Request guard
+# ---------------------------------------------------------------------------
+
+
+def _register_request_guard(app: Flask) -> None:
+    """Reject requests that did not come from Libby's own page (see security.py)."""
+
+    @app.before_request
+    def reject_untrusted():
+        """403 for a non-loopback Host, or a cross-site state-changing request."""
+        if not is_trusted_request(
+            request.method, request.headers.get("Host"), request.headers.get("Origin")
+        ):
+            return jsonify({"status": "error", "message": "Forbidden", "code": 403}), 403
+        return None
 
 
 # ---------------------------------------------------------------------------
@@ -70,8 +90,8 @@ def _register_api_routes(app: Flask) -> None:
 
     @app.route("/api/health")
     def health():
-        """Liveness check — confirms the server and DB are up."""
-        return jsonify({"status": "ok"})
+        """Liveness check; "app" lets the launcher tell Libby from another server."""
+        return jsonify({"status": "ok", "app": "libby"})
 
     @app.route("/api/scan", methods=["POST"])
     def scan():
@@ -92,8 +112,9 @@ def _register_api_routes(app: Flask) -> None:
     def books():
         """Paginated, filtered list of books."""
         try:
-            page = int(request.args.get("page", 1))
-            limit = int(request.args.get("limit", 50))
+            # type=int falls back to the default on junk instead of raising
+            page = request.args.get("page", 1, type=int)
+            limit = request.args.get("limit", 50, type=int)
             search = request.args.get("search") or None
             author = request.args.get("author") or None
             status = request.args.get("status") or None
@@ -110,7 +131,7 @@ def _register_api_routes(app: Flask) -> None:
     def book_status(book_id: str):
         """Update the read status (unread / reading / read) for a single book."""
         try:
-            body = request.get_json(force=True) or {}
+            body = request.get_json(silent=True) or {}
             status = body.get("read_status", "")
             updated = update_read_status(book_id, status)
             if updated is None:
@@ -133,7 +154,7 @@ def _register_api_routes(app: Flask) -> None:
     def device_send():
         """Copy a book file to the connected device."""
         try:
-            body = request.get_json(force=True, silent=True) or {}
+            body = request.get_json(silent=True) or {}
             book_id = body.get("book_id", "").strip()
             if not book_id:
                 return jsonify({"status": "error", "message": "book_id is required", "code": 400}), 400
@@ -172,7 +193,7 @@ def _register_api_routes(app: Flask) -> None:
         Returns per-book results so the UI can show partial success.
         """
         try:
-            body = request.get_json(force=True, silent=True) or {}
+            body = request.get_json(silent=True) or {}
             book_ids: list[str] = body.get("book_ids", [])
             if not book_ids:
                 return jsonify({"status": "error", "message": "book_ids is required", "code": 400}), 400
@@ -221,15 +242,31 @@ def _register_api_routes(app: Flask) -> None:
 
     @app.route("/api/books/<book_id>/edit", methods=["POST"])
     def edit_book(book_id: str):
-        """Multipart form: optional fields title, author, cover (file upload)."""
+        """Multipart form: optional fields title, author, cover (file upload).
+
+        A field that is absent, or equal to the current value, is left alone
+        (so nothing is rewritten). An empty author clears the author; an empty
+        title is rejected.
+        """
         try:
             book = get_book_by_id(book_id)
             if book is None:
                 return jsonify({"status": "error", "message": "Book not found", "code": 404}), 404
 
-            title = request.form.get("title") or None
-            author = request.form.get("author") or None
+            title = request.form.get("title")
+            author = request.form.get("author")
             cover_file = request.files.get("cover")
+
+            if title is not None:
+                title = title.strip()
+                if not title:
+                    return jsonify({"status": "error", "message": "Title cannot be empty", "code": 400}), 400
+                if title == book["title"]:
+                    title = None
+            if author is not None:
+                author = author.strip()
+                if author == (book["author"] or ""):
+                    author = None
 
             book_path = Path(book["file_path"])
 
@@ -284,7 +321,7 @@ def _register_api_routes(app: Flask) -> None:
         Returns per-book results so the UI can show partial success.
         """
         try:
-            body = request.get_json(force=True, silent=True) or {}
+            body = request.get_json(silent=True) or {}
             book_ids: list[str] = body.get("book_ids", [])
             if not book_ids:
                 return jsonify({"status": "error", "message": "book_ids is required", "code": 400}), 400
@@ -362,7 +399,7 @@ def _register_api_routes(app: Flask) -> None:
     def update_settings():
         """Update one or more settings. library_path must exist on disk."""
         try:
-            body = request.get_json(force=True, silent=True) or {}
+            body = request.get_json(silent=True) or {}
             updated: dict = {}
 
             if "library_path" in body:

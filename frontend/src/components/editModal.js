@@ -9,6 +9,7 @@ import { editBook, stripWatermark } from "../api.js";
 
 let _dialog = null;
 let _currentId = null;
+let _original = { title: "", author: "" };   // values when the modal opened
 
 export const EditModal = {
     /**
@@ -98,8 +99,9 @@ function _buildDialog() {
 // ---------------------------------------------------------------------------
 
 function _populate(d, title, author, coverPath) {
-    d.querySelector("#edit-title").value = title || "";
-    d.querySelector("#edit-author").value = author || "";
+    _original = { title: title || "", author: author || "" };
+    d.querySelector("#edit-title").value = _original.title;
+    d.querySelector("#edit-author").value = _original.author;
     d.querySelector("#edit-cover-input").value = "";
     _setPreview(d, coverPath);
     const err = d.querySelector("#edit-error");
@@ -146,7 +148,6 @@ async function _save(d) {
     const saveBtn = d.querySelector("#edit-save");
     const errEl   = d.querySelector("#edit-error");
 
-    saveBtn.disabled = true;
     errEl.hidden = true;
 
     const fd     = new FormData();
@@ -154,9 +155,24 @@ async function _save(d) {
     const author = d.querySelector("#edit-author").value.trim();
     const file   = d.querySelector("#edit-cover-input").files[0];
 
-    if (title)  fd.append("title",  title);
-    if (author) fd.append("author", author);
-    if (file)   fd.append("cover",  file);
+    if (!title) {
+        errEl.textContent = "Title cannot be empty.";
+        errEl.hidden = false;
+        return;
+    }
+
+    // Send only what changed, so an untouched Save never rewrites the EPUB.
+    // An empty author is sent deliberately: it clears the author.
+    if (title  !== _original.title)  fd.append("title",  title);
+    if (author !== _original.author) fd.append("author", author);
+    if (file)                        fd.append("cover",  file);
+
+    if ([...fd.keys()].length === 0) {
+        EditModal.close();
+        return;
+    }
+
+    saveBtn.disabled = true;
 
     try {
         const updated = await editBook(_currentId, fd);

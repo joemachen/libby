@@ -45,8 +45,14 @@ async function init() {
             state.deviceFilenames = new Set();
             _render();
         },
-        onSent:     (title, res) => toast(`"${title}" sent to device (${_fmtBytes(res.bytes_transferred)}).`, "success"),
-        onBulkSent: results      => _handleBulkSentResults(results),
+        onSent: (title, res) => {
+            toast(`"${title}" sent to device (${_fmtBytes(res.bytes_transferred)}).`, "success");
+            _refreshDeviceFilenames();
+        },
+        onBulkSent: results => {
+            _handleBulkSentResults(results);
+            _refreshDeviceFilenames();
+        },
         onEjected:  ()           => toast("Device ejected safely.", "success"),
         onShelfOpen: ()          => DeviceShelf.open(),
         onError: msg             => toast(msg, "error"),
@@ -114,7 +120,11 @@ async function init() {
         const idx = state.books.findIndex(b => b.id === updated.id);
         if (idx !== -1) state.books[idx] = updated;
         _render();
+        Sidebar.loadAuthors();   // an author may have been renamed or cleared
     });
+
+    // A book was removed from the device via the shelf — refresh the badges
+    document.addEventListener("device-books-changed", () => _refreshDeviceFilenames());
 
     await loadBooks();
 }
@@ -241,7 +251,7 @@ function _handleBulkSentResults(results) {
     const sent   = results.filter(r => r.ok).length;
     const failed = results.filter(r => !r.ok).length;
     if (failed === 0) {
-        toast(`${sent} book${sent !== 1 ? "s" : ""} sent to Kobo.`, "success");
+        toast(`${sent} book${sent !== 1 ? "s" : ""} sent to device.`, "success");
     } else {
         const failTitles = results.filter(r => !r.ok).map(r => `"${r.title}"`).join(", ");
         toast(`${sent} sent, ${failed} failed: ${failTitles}`, "error");

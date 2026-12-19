@@ -217,6 +217,7 @@ def strip_oceanofpdf(book_path: Path) -> int:
 def write_metadata(book_path: Path, title: str | None, author: str | None) -> None:
     """Overwrite dc:title and/or dc:creator in the EPUB's OPF metadata.
 
+    None leaves a field alone. An empty author removes every dc:creator.
     Edits only the OPF entry via lxml; all other entries are untouched.
     Writes a `.bak` backup and replaces the file atomically.
     """
@@ -242,7 +243,10 @@ def write_metadata(book_path: Path, title: str | None, author: str | None) -> No
 
         if title is not None:
             _set("title", title)
-        if author is not None:
+        if author == "":
+            for el in metadata.findall(f"{{{opf.DC_NS}}}creator"):
+                metadata.remove(el)
+        elif author is not None:
             _set("creator", author)
 
         new_data = etree.tostring(
